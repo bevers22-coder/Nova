@@ -29,8 +29,8 @@ shown as unavailable when no supported source can provide the requested data.
 The private portfolio is preloaded with NVDA (1), ORCL (5), PLTR (1), MRVL (2),
 FTNT (1), ABBV (1), MP (1), and PG (12). No purchase prices or cost basis are
 assumed. Holdings, optional per-share cost basis, watchlist, saved screener
-configurations, settings, and saved study documents persist in a local SQLite
-database with owner-only file permissions. Without `NOVA_ACCESS_PASSWORD`,
+configurations, and settings persist in a local SQLite database with owner-only
+file permissions. Without `NOVA_ACCESS_PASSWORD`,
 the app runs in public mode and shows a warning: anyone who can reach the app
 may view this data. Configure a password to restrict access before deploying
 privately. Today's P&L uses the latest
@@ -40,25 +40,14 @@ dividend-adjusted prices and apply current share counts to past prices, so they
 are not actual account performance. Unavailable holdings are identified rather
 than silently included in totals.
 
-Study Studio is an AI-powered tutoring interface for explanations, practice,
-planning, and draft feedback. It does not generate complete graded submissions.
-To enable it on Streamlit Community Cloud, add these values under **App
-settings → Secrets**:
-
-```toml
-OPENAI_API_KEY = "your-key"
-OPENAI_MODEL = "gpt-4o-mini"
-```
-
-Never commit API keys to the repository. Study questions are sent to the
-configured AI provider when submitted and may incur provider usage charges.
-Browser speech recognition and speech playback depend on browser support and
-microphone permission.
+Browser speech recognition depends on browser support and microphone
+permission.
 
 Market and news data require an internet connection. The dashboard is for
 research only and does not execute trades.
 
-The HUD artwork is drawn with CSS; no external background image is required.
+The blue-and-violet HUD, starfield, and chart template are drawn with CSS; no
+external background image is required.
 
 ## Run locally
 

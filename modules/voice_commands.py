@@ -20,13 +20,6 @@ PAGE_COMMANDS = {
     "portfolio": "Portfolio Analytics",
     "portfolio analytics": "Portfolio Analytics",
     "my portfolio": "Portfolio Analytics",
-    "study": "Study Studio",
-    "study studio": "Study Studio",
-    "study assistant": "Study Studio",
-    "homework assistant": "Study Studio",
-    "my homework assistant": "Study Studio",
-    "homework": "Study Studio",
-    "tutor": "Study Studio",
     "system information": "System Information",
     "system settings": "System Information",
     "settings": "System Information",
@@ -58,6 +51,4 @@ def parse_voice_command(transcript: str, current_page: str) -> tuple[str, str]:
             if query:
                 return "research", query
 
-    if current_page == "Study Studio":
-        return "study", original
     return "asset", original

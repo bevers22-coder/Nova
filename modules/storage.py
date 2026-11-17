@@ -65,15 +65,6 @@ def initialize_storage() -> None:
             )"""
         )
         connection.execute(
-            """CREATE TABLE IF NOT EXISTS saved_documents (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                title TEXT NOT NULL,
-                subject TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )"""
-        )
-        connection.execute(
             """CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -182,28 +173,6 @@ def remove_from_watchlist(ticker: str) -> None:
         connection.execute(
             "DELETE FROM watchlist WHERE ticker = ?", (normalize_ticker(ticker),)
         )
-
-
-def save_document(title: str, subject: str, content: str) -> int:
-    clean_title = str(title).strip()
-    clean_content = str(content).strip()
-    if not clean_title or not clean_content:
-        raise ValueError("A document title and content are required.")
-    with _database() as connection:
-        cursor = connection.execute(
-            "INSERT INTO saved_documents (title, subject, content) VALUES (?, ?, ?)",
-            (clean_title[:200], str(subject).strip()[:100], clean_content),
-        )
-        return int(cursor.lastrowid)
-
-
-def get_saved_documents() -> list[dict[str, Any]]:
-    with _database() as connection:
-        rows = connection.execute(
-            """SELECT id, title, subject, content, created_at
-               FROM saved_documents ORDER BY id DESC"""
-        ).fetchall()
-    return [dict(row) for row in rows]
 
 
 def _json_safe(value: Any) -> Any:

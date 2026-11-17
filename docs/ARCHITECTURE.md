@@ -2,18 +2,19 @@
 
 ## Current shape
 
-- `app.py` is the Streamlit entry point and currently owns page routing,
-  presentation, cached fetch helpers, and much of the CSS.
+- `app.py` is the Streamlit entry point and owns page routing, presentation,
+  and cached fetch helpers. `ui/theme.py` defines the shared CSS and Plotly
+  template; `ui/components.py` provides reusable button-tile selection.
 - `modules/storage.py` owns private local SQLite persistence for holdings,
-  settings, the watchlist, and saved study documents.
+  settings, the watchlist, and backtest runs.
 - `modules/market_engine.py` is the shared boundary for market downloads,
   company fundamentals, and symbol search.
 - `modules/backtesting.py` validates input prices, shifts close-based signals to
   the next session, and simulates separately charged commission and slippage.
 - `modules/storage.py` persists backtest parameters, metric summaries, provider,
   dates, and engine version alongside other local app data.
-- Other `modules/` files contain portfolio analytics, screening, backtesting,
-  exports, document handling, and voice command parsing.
+- Other `modules/` files contain portfolio analytics, screening, strategy
+  research, and voice command parsing.
 - `tests/` uses `unittest`; run it with `python -m unittest discover -v`.
 
 ## Market data boundary
@@ -70,6 +71,5 @@ errors in metadata and the application logger.
   never in source control.
 - Preserve explicit unavailability and data provenance; do not invent missing
   values or relabel historical data as live.
-- Extract shared styling to `ui/theme.py` and `ui/components.py` during the
-  polish phase, after the visual direction is confirmed. The current default
-  direction is Orbital.
+- Shared styling and chart colors are centralized in `ui/theme.py`; use
+  `ui/components.py` for button-tile selection and keep motion accessible.

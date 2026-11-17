@@ -9,7 +9,8 @@ class VoiceCommandTests(unittest.TestCase):
             "Open the stock screener": "Market Screener",
             "Show my portfolio": "Portfolio Analytics",
             "Open backtesting": "Backtesting Lab",
-            "Open my homework assistant": "Study Studio",
+            "Open strategy research": "Backtesting Lab",
+            "Open strategy lab": "Backtesting Lab",
             "Show market information": "Command Center",
         }
         for transcript, destination in examples.items():
@@ -25,10 +26,10 @@ class VoiceCommandTests(unittest.TestCase):
             ("research", "NVIDIA"),
         )
 
-    def test_unmatched_speech_falls_back_to_study_or_asset_input(self):
+    def test_unmatched_speech_falls_back_to_asset_input(self):
         self.assertEqual(
-            parse_voice_command("Explain this equation", "Study Studio"),
-            ("study", "Explain this equation"),
+            parse_voice_command("Explain this equation", "Command Center"),
+            ("asset", "Explain this equation"),
         )
         self.assertEqual(
             parse_voice_command("AAPL", "Command Center"),

@@ -9,12 +9,10 @@ from modules.storage import (
     add_to_watchlist,
     get_holdings,
     get_backtest_runs,
-    get_saved_documents,
     get_watchlist,
     initialize_storage,
     remove_from_watchlist,
     remove_holding,
-    save_document,
     save_backtest_run,
     save_holding,
 )
@@ -53,14 +51,12 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             save_holding("AAPL", 0)
 
-    def test_watchlist_and_saved_documents_survive_storage_reopen(self):
+    def test_watchlist_survives_storage_reopen(self):
         add_to_watchlist("msft")
         add_to_watchlist("MSFT")
         remove_from_watchlist("MSFT")
         add_to_watchlist("NVDA")
-        save_document("Algebra Notes", "Math", "# Linear equations\nSolve for x.")
         self.assertEqual(get_watchlist(), ["NVDA"])
-        self.assertEqual(get_saved_documents()[0]["title"], "Algebra Notes")
 
     def test_existing_parent_permissions_are_not_changed(self):
         shared_directory = Path(self.temp_dir.name) / "shared"

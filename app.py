@@ -8,7 +8,6 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
-from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -19,7 +18,6 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from modules.backtesting import BACKTEST_ENGINE_VERSION, VeyroBacktester
-from modules.document_tools import EXPORTS, export_document
 from modules.market_engine import MarketDataUnavailable, market_engine
 from modules.portfolio import calculate_portfolio_analytics
 from modules.screener import apply_screener_filters
@@ -28,19 +26,18 @@ from modules.storage import (
     get_app_setting,
     get_backtest_runs,
     get_holdings as load_persisted_holdings,
-    get_saved_documents,
     get_watchlist,
     initialize_storage,
     normalize_ticker,
     remove_from_watchlist,
     remove_holding,
-    save_document,
     save_backtest_run,
     save_holding,
     set_app_setting,
 )
-from modules.study_inputs import read_study_upload
 from modules.voice_commands import parse_voice_command
+from ui.components import tile_selector
+from ui.theme import apply_theme
 
 # -----------------------------------------
 # NOVA — MARKET INTELLIGENCE
@@ -82,7 +79,7 @@ except (OSError, ValueError) as error:
 if not access_password:
     st.warning(
         "PUBLIC MODE: no NOVA_ACCESS_PASSWORD is configured. Anyone who can "
-        "access this app may view portfolio positions and saved study documents."
+        "access this app may view portfolio positions."
     )
 
 voice_component = components.declare_component(
@@ -90,603 +87,7 @@ voice_component = components.declare_component(
     path=str(Path(__file__).parent / "voice_component")
 )
 
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&display=swap');
-:root {
-    --nova-cyan: #42d7ff;
-    --nova-blue: #167fe8;
-    --nova-violet: #845cff;
-    --nova-muted: #8ea8c2;
-    --nova-line: rgba(100, 177, 235, .28);
-    --nova-panel: rgba(4, 9, 17, .9);
-}
-[data-testid="stButton"] button[kind="primary"] {
-    color: #06101a;
-    background: linear-gradient(110deg, #63cfff, #8b78ff);
-    border-color: #c3dfff;
-    box-shadow: 0 0 18px rgba(66, 180, 255, .25);
-}
-.stApp {
-    position: relative;
-    isolation: isolate;
-    background:
-        radial-gradient(ellipse at 50% 42%, rgba(21, 107, 181, .19), transparent 39%),
-        radial-gradient(ellipse at 50% 42%, rgba(3, 7, 13, .04), #03060a 77%),
-        linear-gradient(rgba(116, 164, 203, .025) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(116, 164, 203, .025) 1px, transparent 1px),
-        #03060a;
-    background-size: auto, auto, 36px 36px, 36px 36px, auto;
-    color: #d7e8f7;
-    font-family: 'IBM Plex Mono', monospace;
-}
-.stApp [data-testid="stAppViewContainer"], .stApp > header {
-    position: relative;
-    z-index: 1;
-}
-.stApp::before, .stApp::after {
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    pointer-events: none;
-    content: "";
-}
-.stApp::before {
-    opacity: .5;
-    background:
-        radial-gradient(circle at 50% 43%, transparent 0 17.8%, rgba(78, 196, 255, .36) 18%, rgba(78, 196, 255, .08) 18.2%, transparent 18.55%),
-        radial-gradient(circle at 50% 43%, transparent 0 21.3%, rgba(187, 206, 225, .24) 21.45%, transparent 21.7% 24.7%, rgba(100, 157, 208, .22) 24.85%, transparent 25.05%),
-        repeating-conic-gradient(from 2deg at 50% 43%, transparent 0 8deg, rgba(120, 194, 238, .13) 8.15deg 8.35deg, transparent 8.5deg 16deg),
-        radial-gradient(circle at 13% 24%, #42d7ff 0 1px, transparent 2px),
-        radial-gradient(circle at 77% 63%, #42d7ff 0 1px, transparent 2px),
-        radial-gradient(circle at 44% 82%, #845cff 0 1px, transparent 2px),
-        linear-gradient(115deg, transparent 47%, rgba(91, 174, 231, .045) 48%, transparent 49%);
-    background-size: auto, auto, auto, 173px 151px, 211px 187px, 139px 197px, 100% 100%;
-    animation: nova-drift 32s linear infinite;
-}
-.stApp::after {
-    opacity: .2;
-    background:
-        repeating-linear-gradient(0deg, transparent 0 5px, rgba(120, 170, 212, .025) 6px, transparent 7px),
-        linear-gradient(90deg, transparent 4%, var(--nova-blue) 13%, var(--nova-violet) 87%, transparent 96%);
-    background-size: auto, 100% 2px;
-    background-position: 0 0, 0 100%;
-    background-repeat: repeat, no-repeat;
-}
-[data-testid="stSidebar"], [data-testid="collapsedControl"],
-[data-testid="stSidebarCollapsedControl"] {
-    display: none !important;
-}
-h1, h2, h3, h4 {
-    color: #d8fdff !important;
-    letter-spacing: .07em;
-    font-family: 'Rajdhani', sans-serif !important;
-    text-transform: uppercase;
-    text-shadow: 0 0 18px rgba(8, 245, 239, .14);
-}
-[data-testid="stCaptionContainer"] {
-    color: var(--nova-muted);
-}
-div[data-testid="stMetric"] {
-    background: linear-gradient(145deg, rgba(13, 26, 42, .94), rgba(5, 9, 16, .97));
-    border: 1px solid var(--nova-line);
-    border-radius: 2px;
-    padding: 14px 16px;
-    box-shadow: inset 0 1px 0 rgba(150, 233, 245, .05), 0 0 16px rgba(8, 245, 239, .035);
-}
-[data-testid="stMetricLabel"] {
-    color: #9eb4c9;
-    text-transform: uppercase;
-    letter-spacing: .13em;
-    font-size: .68rem;
-}
-[data-testid="stMetricValue"] {
-    color: var(--nova-cyan);
-    font-family: 'Rajdhani', sans-serif;
-}
-.stButton button {
-    background: linear-gradient(110deg, #0b1c2d, #151328);
-    color: #e2f1ff;
-    border: 1px solid #357fba;
-    border-radius: 1px;
-    letter-spacing: .10em;
-    font-family: 'IBM Plex Mono', monospace;
-    box-shadow: inset 0 0 14px rgba(8, 245, 239, .04);
-}
-.stButton button:hover {
-    background: #102e4b;
-    border-color: var(--nova-cyan);
-    color: white;
-    box-shadow: 0 0 18px rgba(8, 245, 239, .2);
-}
-[data-testid="stDataFrame"] {
-    border: 1px solid var(--nova-line);
-}
-div[data-testid="stAlert"] {
-    border-radius: 1px;
-}
-[data-testid="stTextInput"] input, [data-testid="stNumberInput"] input {
-    background: #06141c;
-    border-color: var(--nova-line);
-    color: #dcfeff;
-}
-[data-testid="stSelectbox"] [data-baseweb="select"] > div {
-    background: #06141c;
-    border-color: var(--nova-line);
-}
-[data-testid="stTabs"] button {
-    color: var(--nova-muted);
-}
-[data-testid="stTabs"] button[aria-selected="true"] {
-    color: var(--nova-cyan);
-    border-bottom-color: var(--nova-cyan);
-}
-[data-testid="stExpander"] {
-    border-color: var(--nova-line);
-    border-radius: 1px;
-}
-hr {
-    border-color: rgba(100, 177, 235, .2);
-}
-.nova-eyebrow {
-    color: var(--nova-cyan);
-    font-size: .76rem;
-    letter-spacing: .18em;
-    text-transform: uppercase;
-}
-.nova-panel {
-    border: 1px solid var(--nova-line);
-    border-left: 3px solid var(--nova-cyan);
-    padding: 18px 20px;
-    background: linear-gradient(110deg, rgba(4, 33, 43, .92), rgba(3, 15, 23, .86));
-    margin: 8px 0 22px;
-    box-shadow: inset 0 0 32px rgba(8, 245, 239, .025);
-}
-.nova-hud-strip {
-    color: var(--nova-cyan);
-    font: 600 .72rem 'IBM Plex Mono', monospace;
-    letter-spacing: .11em;
-    padding: 7px 10px;
-    border-top: 1px solid var(--nova-line);
-    border-bottom: 1px solid var(--nova-line);
-    background: rgba(4, 28, 38, .55);
-}
-.nova-time {
-    color: var(--nova-cyan);
-    font: 700 2.2rem 'Rajdhani', sans-serif;
-    line-height: 1.05;
-}
-.nova-weather-temp {
-    color: #e1feff;
-    font: 700 2rem 'Rajdhani', sans-serif;
-}
-.nova-orbit-wrap {
-    display: grid;
-    place-items: center;
-    min-height: 250px;
-    overflow: hidden;
-    border: 1px solid var(--nova-line);
-    background: radial-gradient(circle, rgba(8, 245, 239, .10), rgba(3, 14, 21, .5) 52%, transparent 72%);
-}
-.nova-reactor {
-    position: relative;
-    display: grid;
-    place-items: center;
-    width: 220px;
-    height: 220px;
-    border: 1px solid rgba(8,245,239,.55);
-    border-radius: 50%;
-    background: repeating-conic-gradient(from 4deg, rgba(8,245,239,.72) 0 1deg, transparent 1deg 12deg);
-    box-shadow: 0 0 30px rgba(8,245,239,.18), inset 0 0 25px rgba(8,245,239,.1);
-    animation: nova-spin 36s linear infinite;
-}
-.nova-reactor::before, .nova-reactor::after {
-    position: absolute;
-    content: "";
-    border: 1px solid rgba(8,245,239,.55);
-    border-radius: 50%;
-}
-.nova-reactor::before {
-    inset: 15px;
-    border-style: dashed;
-    animation: nova-spin 22s linear infinite reverse;
-}
-.nova-reactor::after {
-    inset: 38px;
-    border-width: 3px;
-    box-shadow: 0 0 24px rgba(8,245,239,.28), inset 0 0 20px rgba(8,245,239,.16);
-}
-.nova-reactor-core {
-    z-index: 1;
-    display: grid;
-    place-items: center;
-    width: 92px;
-    height: 92px;
-    border: 1px solid var(--nova-cyan);
-    border-radius: 50%;
-    color: #d8fdff;
-    background: radial-gradient(circle, rgba(8,245,239,.5), rgba(3,17,26,.95) 72%);
-    font: 700 1rem 'Rajdhani', sans-serif;
-    letter-spacing: .14em;
-    text-shadow: 0 0 14px var(--nova-cyan);
-    animation: nova-pulse 3s ease-in-out infinite;
-}
-.nova-reactor-label {
-    position: absolute;
-    color: var(--nova-cyan);
-    font: 600 .58rem 'IBM Plex Mono', monospace;
-    letter-spacing: .12em;
-    animation: nova-counter-spin 36s linear infinite;
-}
-.nova-reactor-label.top { top: 8px; }
-.nova-reactor-label.bottom { bottom: 8px; }
-.nova-node {
-    min-height: 120px;
-    padding: 16px;
-    border-left: 2px solid var(--nova-cyan);
-    background: linear-gradient(90deg, rgba(4, 33, 43, .8), transparent);
-    color: #b6e5e9;
-    font-size: .78rem;
-    line-height: 1.8;
-}
-.nova-node strong {
-    color: var(--nova-cyan);
-    font-size: .68rem;
-    letter-spacing: .12em;
-}
-.nova-terminal-bar {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 12px;
-    border: 1px solid var(--nova-line);
-    border-bottom: 0;
-    color: var(--nova-muted);
-    background: rgba(3, 18, 27, .72);
-    font-size: .68rem;
-    letter-spacing: .12em;
-    text-transform: uppercase;
-}
-.nova-terminal-bar strong {
-    color: var(--nova-cyan);
-    font-weight: 600;
-}
-.nova-headline-rail {
-    overflow: hidden;
-    margin: 12px 0;
-    border: 1px solid var(--nova-line);
-    background: rgba(3, 18, 27, .88);
-    color: #d8fdff;
-    white-space: nowrap;
-}
-.nova-headline-track {
-    display: flex;
-    width: max-content;
-    animation: nova-marquee 54s linear infinite;
-}
-.nova-headline-track span {
-    display: inline-block;
-    padding: 10px 24px;
-    color: var(--nova-cyan);
-    font-size: .72rem;
-    letter-spacing: .08em;
-}
-.nova-headline-track:hover {
-    animation-play-state: paused;
-}
-.nova-headline-card {
-    display: block;
-    margin: 8px 0;
-    padding: 10px 12px;
-    border-left: 2px solid var(--nova-cyan);
-    background: rgba(4, 25, 34, .7);
-    color: #d8fdff !important;
-    font-size: .75rem;
-    line-height: 1.6;
-    text-decoration: none !important;
-}
-.nova-headline-card:hover {
-    background: rgba(8, 70, 79, .55);
-    box-shadow: 0 0 14px rgba(8, 245, 239, .10);
-}
-.nova-headline-meta {
-    display: block;
-    margin-top: 4px;
-    color: var(--nova-muted);
-    font-size: .62rem;
-    letter-spacing: .07em;
-}
-.nova-spectrum {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    height: 34px;
-    padding: 0 10px;
-    border-left: 1px solid var(--nova-line);
-}
-.nova-spectrum span {
-    width: 3px;
-    height: 5px;
-    background: var(--nova-cyan);
-    box-shadow: 0 0 8px rgba(8, 245, 239, .45);
-    animation: nova-spectrum 1.1s ease-in-out infinite;
-}
-.nova-spectrum span:nth-child(3n) { animation-delay: -.35s; }
-.nova-spectrum span:nth-child(2n) { animation-delay: -.7s; }
-.nova-command-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    margin: 0 0 10px;
-    padding: 10px 14px;
-    border: 1px solid var(--nova-line);
-    background: linear-gradient(110deg, rgba(4, 33, 43, .95), rgba(3, 15, 23, .95));
-}
-.nova-command-brand {
-    color: #d8fdff;
-    font: 700 1.05rem 'Rajdhani', sans-serif;
-    letter-spacing: .16em;
-}
-.nova-command-brand span {
-    color: var(--nova-cyan);
-}
-.nova-nav-label {
-    margin: 5px 0 7px;
-    color: var(--nova-muted);
-    font-size: .62rem;
-    letter-spacing: .15em;
-}
-.st-key-nova-nav-console [class*="st-key-nav_"] {
-    display: flex;
-    justify-content: center;
-}
-.st-key-nova-nav-console [class*="st-key-nav_"] button {
-    width: 116px;
-    min-width: 116px;
-    height: 116px;
-    min-height: 116px;
-    padding: 12px;
-    border-radius: 50%;
-    border: 1px solid rgba(66, 215, 255, .72);
-    color: #bff7ff;
-    background:
-        radial-gradient(circle, rgba(28, 102, 143, .34), rgba(3, 14, 23, .95) 72%);
-    box-shadow: inset 0 0 22px rgba(66, 215, 255, .08), 0 0 14px rgba(66, 215, 255, .12);
-    font: 600 .68rem 'IBM Plex Mono', monospace;
-    letter-spacing: .08em;
-    white-space: pre-line;
-    transition: transform .24s ease, box-shadow .24s ease, border-color .24s ease;
-}
-.st-key-nova-nav-console [class*="st-key-nav_"] button:hover {
-    transform: scale(1.06);
-    border-color: #bff7ff;
-    box-shadow: inset 0 0 25px rgba(66, 215, 255, .17), 0 0 25px rgba(66, 215, 255, .3);
-}
-.st-key-nova-nav-console [class*="st-key-nav_"] button[kind="primary"] {
-    color: #031019;
-    border-color: #bff7ff;
-    background: radial-gradient(circle, #71eaff, #1689bb 80%);
-    box-shadow: 0 0 26px rgba(66, 215, 255, .42);
-}
-.nova-nav-reactor {
-    display: grid;
-    min-height: 130px;
-    place-items: center;
-}
-.nova-nav-reactor .nova-reactor {
-    width: 128px;
-    height: 128px;
-}
-.nova-nav-reactor .nova-reactor::before { inset: 9px; }
-.nova-nav-reactor .nova-reactor::after { inset: 24px; }
-.nova-nav-reactor .nova-reactor-core {
-    width: 60px;
-    height: 60px;
-    font-size: .78rem;
-}
-.nova-nav-reactor .nova-reactor-label {
-    font-size: .43rem;
-}
-.nova-nav-reactor .nova-reactor-label.top { top: 4px; }
-.nova-nav-reactor .nova-reactor-label.bottom { bottom: 4px; }
-.nova-radar-display {
-    position: relative;
-    width: min(460px, 100%);
-    aspect-ratio: 1;
-    margin: 18px auto;
-    overflow: hidden;
-    border: 1px solid rgba(66, 215, 255, .55);
-    border-radius: 50%;
-    background:
-        radial-gradient(circle, transparent 0 23%, rgba(66, 215, 255, .45) 23.2%, transparent 23.6% 48%, rgba(66, 215, 255, .4) 48.2%, transparent 48.6% 73%, rgba(66, 215, 255, .35) 73.2%, transparent 73.6%),
-        linear-gradient(90deg, transparent 49.8%, rgba(66, 215, 255, .28) 50%, transparent 50.2%),
-        linear-gradient(transparent 49.8%, rgba(66, 215, 255, .28) 50%, transparent 50.2%),
-        radial-gradient(circle, rgba(5, 37, 46, .95), rgba(2, 9, 15, .96));
-    box-shadow: inset 0 0 32px rgba(66, 215, 255, .12), 0 0 24px rgba(66, 215, 255, .08);
-}
-.nova-radar-display::after {
-    position: absolute;
-    inset: 0;
-    border-radius: 50%;
-    background: conic-gradient(from 0deg, transparent 0 300deg, rgba(66, 215, 255, .02) 330deg, rgba(66, 215, 255, .22) 358deg, transparent 360deg);
-    content: "";
-    animation: nova-spin 8s linear infinite;
-}
-.nova-radar-crosshair {
-    position: absolute;
-    inset: 10%;
-    z-index: 1;
-    border: 1px dashed rgba(66, 215, 255, .14);
-    border-radius: 50%;
-    pointer-events: none;
-}
-.nova-radar-point {
-    position: absolute;
-    z-index: 2;
-    display: grid;
-    width: 40px;
-    height: 40px;
-    place-items: center;
-    transform: translate(-50%, -50%);
-    border: 1px solid #9af4ff;
-    border-radius: 50%;
-    color: #d8fdff;
-    background: rgba(5, 30, 43, .9);
-    box-shadow: 0 0 16px rgba(66, 215, 255, .7);
-    font: 600 .55rem 'IBM Plex Mono', monospace;
-    animation: nova-pulse 2.8s ease-in-out infinite;
-}
-.nova-school-note {
-    border: 1px solid var(--nova-line);
-    border-left: 3px solid var(--nova-cyan);
-    padding: 12px 14px;
-    background: rgba(4, 25, 34, .72);
-    color: #b6e5e9;
-    font-size: .78rem;
-    line-height: 1.7;
-}
-.nova-console-panel {
-    min-height: 250px;
-    padding: 16px;
-    border: 1px solid var(--nova-line);
-    background: linear-gradient(150deg, rgba(4, 25, 34, .94), rgba(2, 11, 17, .92));
-    box-shadow: inset 0 0 24px rgba(8, 245, 239, .025);
-}
-.nova-console-title {
-    margin-bottom: 14px;
-    color: var(--nova-cyan);
-    font-size: .7rem;
-    letter-spacing: .14em;
-    text-transform: uppercase;
-}
-.nova-console-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 9px 0;
-    border-top: 1px solid rgba(8, 245, 239, .12);
-    color: #a7d8de;
-    font-size: .72rem;
-}
-.nova-console-row strong {
-    color: #d8fdff;
-    font-weight: 500;
-    text-align: right;
-}
-.nova-console-note {
-    margin-top: 12px;
-    color: var(--nova-muted);
-    font-size: .66rem;
-    line-height: 1.7;
-}
-.nova-watchlist {
-    min-height: 54px;
-    padding: 10px 0;
-    border-top: 1px solid rgba(8, 245, 239, .12);
-    color: #d8fdff;
-    font-size: .72rem;
-    line-height: 1.8;
-    overflow-wrap: anywhere;
-}
-.nova-orbit-wrap {
-    min-height: 250px;
-}
-@media (max-width: 760px) {
-    .nova-console-panel {
-        min-height: 0;
-    }
-    .nova-terminal-bar {
-        flex-wrap: wrap;
-    }
-    .nova-reactor {
-        width: 190px;
-        height: 190px;
-    }
-    .st-key-nova-nav-console [class*="st-key-nav_"] button {
-        width: 88px;
-        min-width: 88px;
-        height: 88px;
-        min-height: 88px;
-        padding: 8px;
-        font-size: .58rem;
-    }
-}
-@keyframes nova-spin {
-    to { transform: rotate(360deg); }
-}
-@keyframes nova-counter-spin {
-    to { transform: rotate(-360deg); }
-}
-@keyframes nova-drift {
-    to {
-        background-position:
-            0 0, 0 0, 0 0,
-            173px 151px, -211px -187px, 139px -197px, 0 0;
-    }
-}
-@keyframes nova-pulse {
-    50% { box-shadow: 0 0 30px rgba(8,245,239,.58), inset 0 0 22px rgba(8,245,239,.28); }
-}
-@keyframes nova-marquee {
-    to { transform: translateX(-50%); }
-}
-@keyframes nova-spectrum {
-    0%, 100% { height: 5px; opacity: .48; }
-    50% { height: 28px; opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-        animation-duration: .01ms !important;
-        animation-iteration-count: 1 !important;
-    }
-    .nova-headline-rail { overflow-x: auto; }
-}
-.nova-small {
-    color: var(--nova-muted);
-    font-size: .72rem;
-    letter-spacing: .06em;
-    text-transform: uppercase;
-}
-.st-key-portfolio-dashboard {
-    --portfolio-blue: #63a8ff;
-    padding: 18px;
-    border: 1px solid rgba(99, 168, 255, .34);
-    background:
-        radial-gradient(ellipse at 100% 0%, rgba(147, 91, 255, .15), transparent 38%),
-        linear-gradient(145deg, rgba(5, 20, 43, .9), rgba(15, 11, 35, .9));
-    box-shadow: inset 0 0 32px rgba(99, 168, 255, .035), 0 0 24px rgba(99, 168, 255, .04);
-}
-.st-key-portfolio-dashboard h1,
-.st-key-portfolio-dashboard h2,
-.st-key-portfolio-dashboard h3 {
-    color: #dce8ff !important;
-    text-shadow: 0 0 18px rgba(147, 91, 255, .2);
-}
-.st-key-portfolio-dashboard .nova-eyebrow,
-.st-key-portfolio-dashboard [data-testid="stMetricValue"] {
-    color: var(--portfolio-blue);
-}
-.st-key-portfolio-dashboard [data-testid="stMetric"] {
-    border-color: rgba(147, 91, 255, .34);
-    background: linear-gradient(145deg, rgba(11, 29, 59, .96), rgba(22, 14, 46, .96));
-    box-shadow: inset 0 1px 0 rgba(178, 138, 255, .07), 0 0 16px rgba(99, 168, 255, .04);
-}
-.st-key-portfolio-dashboard [data-testid="stMetricLabel"] {
-    color: #a7b9df;
-}
-.st-key-portfolio-dashboard [data-testid="stDataFrame"] {
-    border-color: rgba(99, 168, 255, .32);
-}
-</style>
-""", unsafe_allow_html=True)
-
-if get_app_setting("reduce_motion", "0") == "1":
-    st.markdown(
-        "<style>*,*::before,*::after{animation-duration:.01ms!important;"
-        "animation-iteration-count:1!important;transition-duration:.01ms!important}</style>",
-        unsafe_allow_html=True,
-    )
+apply_theme(reduce_motion=get_app_setting("reduce_motion", "0") == "1")
 
 # -----------------------------------------
 # DATA FUNCTIONS
@@ -1082,30 +483,30 @@ def price_chart(data, ticker):
         x=data.index,
         y=data["BB_Upper"],
         name="Bollinger upper",
-        line=dict(color="rgba(8,245,239,.28)", width=1, dash="dot"),
+        line=dict(color="rgba(61,123,255,.28)", width=1, dash="dot"),
         hovertemplate="%{x|%b %d, %Y}<br>Upper band: $%{y:,.2f}<extra></extra>"
     ))
     fig.add_trace(go.Scatter(
         x=data.index,
         y=data["BB_Lower"],
         name="Bollinger lower",
-        line=dict(color="rgba(8,245,239,.28)", width=1, dash="dot"),
+        line=dict(color="rgba(61,123,255,.28)", width=1, dash="dot"),
         fill="tonexty",
-        fillcolor="rgba(8,245,239,.035)",
+        fillcolor="rgba(61,123,255,.035)",
         hovertemplate="%{x|%b %d, %Y}<br>Lower band: $%{y:,.2f}<extra></extra>"
     ))
     fig.add_trace(go.Scatter(
         x=data.index,
         y=data["Close"],
         name="Price",
-        line=dict(color="#08f5ef", width=2),
+        line=dict(color="#3D7BFF", width=2),
         hovertemplate="%{x|%b %d, %Y}<br>Close: $%{y:,.2f}<extra></extra>"
     ))
 
     for column, color in [
-        ("EMA20", "#f4bb55"),
-        ("SMA50", "#58a7ff"),
-        ("SMA200", "#ff6489")
+        ("EMA20", "#38BDF8"),
+        ("SMA50", "#3D7BFF"),
+        ("SMA200", "#F43F5E")
     ]:
         fig.add_trace(go.Scatter(
             x=data.index,
@@ -1117,16 +518,16 @@ def price_chart(data, ticker):
 
     fig.update_layout(
         title=f"{ticker} // PRICE, TREND & VOLATILITY BANDS",
-        template="plotly_dark",
+        template="nova",
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="#04121a",
+        plot_bgcolor="#0E1030",
         height=480,
         hovermode="x unified",
         margin=dict(l=55, r=25, t=70, b=45),
         legend=dict(orientation="h", y=1.12, font=dict(size=10)),
-        font=dict(family="IBM Plex Mono, monospace", color="#a6d7dc", size=10),
-        xaxis=dict(title="SESSION DATE", showgrid=True, gridcolor="rgba(8,245,239,.09)", tickformat="%b %y"),
-        yaxis=dict(title="PRICE (USD)", showgrid=True, gridcolor="rgba(8,245,239,.09)", tickprefix="$", tickformat=",.2f", separatethousands=True)
+        font=dict(family="IBM Plex Mono, monospace", color="#E6E9FF", size=10),
+        xaxis=dict(title="SESSION DATE", showgrid=True, gridcolor="rgba(61,123,255,.09)", tickformat="%b %y"),
+        yaxis=dict(title="PRICE (USD)", showgrid=True, gridcolor="rgba(61,123,255,.09)", tickprefix="$", tickformat=",.2f", separatethousands=True)
     )
 
     return fig
@@ -1137,26 +538,26 @@ def volume_chart(data, ticker):
         x=data.index,
         y=data["Volume"],
         name="Volume",
-        marker_color="#0daeb7",
+        marker_color="#38BDF8",
         opacity=0.8
     ))
     fig.add_trace(go.Scatter(
         x=data.index,
         y=data["AverageVolume20"],
         name="20D average",
-        line=dict(color="#f4bb55", width=1.5)
+        line=dict(color="#38BDF8", width=1.5)
     ))
     fig.update_layout(
         title=f"{ticker} // DAILY VOLUME",
-        template="plotly_dark",
+        template="nova",
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="#04121a",
+        plot_bgcolor="#0E1030",
         height=300,
         margin=dict(l=60, r=25, t=65, b=45),
         hovermode="x unified",
-        font=dict(family="IBM Plex Mono, monospace", color="#a6d7dc", size=10),
-        xaxis=dict(title="SESSION DATE", showgrid=True, gridcolor="rgba(8,245,239,.09)", tickformat="%b %y"),
-        yaxis=dict(title="SHARES", showgrid=True, gridcolor="rgba(8,245,239,.09)", tickformat=",.3s")
+        font=dict(family="IBM Plex Mono, monospace", color="#E6E9FF", size=10),
+        xaxis=dict(title="SESSION DATE", showgrid=True, gridcolor="rgba(61,123,255,.09)", tickformat="%b %y"),
+        yaxis=dict(title="SHARES", showgrid=True, gridcolor="rgba(61,123,255,.09)", tickformat=",.3s")
     )
     return fig
 
@@ -1165,38 +566,38 @@ def momentum_chart(data, ticker):
     fig = go.Figure()
     fig.add_trace(go.Scatter(
         x=data.index, y=data["RSI14"], name="RSI (14)",
-        line=dict(color="#08f5ef", width=1.7),
+        line=dict(color="#3D7BFF", width=1.7),
         hovertemplate="%{x|%b %d, %Y}<br>RSI: %{y:.2f}<extra></extra>"
     ))
-    fig.add_hline(y=70, line_dash="dot", line_color="#ff6489", annotation_text="70")
-    fig.add_hline(y=30, line_dash="dot", line_color="#f4bb55", annotation_text="30")
+    fig.add_hline(y=70, line_dash="dot", line_color="#F43F5E", annotation_text="70")
+    fig.add_hline(y=30, line_dash="dot", line_color="#38BDF8", annotation_text="30")
     fig.add_trace(go.Scatter(
         x=data.index, y=data["MACD"], name="MACD",
-        line=dict(color="#58a7ff", width=1.4), yaxis="y2",
+        line=dict(color="#3D7BFF", width=1.4), yaxis="y2",
         hovertemplate="%{x|%b %d, %Y}<br>MACD: %{y:.4f}<extra></extra>"
     ))
     fig.add_trace(go.Scatter(
         x=data.index, y=data["MACD_Signal"], name="Signal",
-        line=dict(color="#f4bb55", width=1.2, dash="dash"), yaxis="y2",
+        line=dict(color="#38BDF8", width=1.2, dash="dash"), yaxis="y2",
         hovertemplate="%{x|%b %d, %Y}<br>Signal: %{y:.4f}<extra></extra>"
     ))
     fig.add_trace(go.Bar(
         x=data.index, y=data["MACD_Histogram"], name="MACD histogram",
-        marker_color="#12889a", opacity=.55, yaxis="y2",
+        marker_color="#38BDF8", opacity=.55, yaxis="y2",
         hovertemplate="%{x|%b %d, %Y}<br>Histogram: %{y:.4f}<extra></extra>"
     ))
     fig.update_layout(
         title=f"{ticker} // MOMENTUM: RSI & MACD",
-        template="plotly_dark",
+        template="nova",
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="#04121a",
+        plot_bgcolor="#0E1030",
         height=370,
         margin=dict(l=60, r=60, t=65, b=45),
         hovermode="x unified",
-        font=dict(family="IBM Plex Mono, monospace", color="#a6d7dc", size=10),
+        font=dict(family="IBM Plex Mono, monospace", color="#E6E9FF", size=10),
         legend=dict(orientation="h", y=1.12, font=dict(size=10)),
-        xaxis=dict(title="SESSION DATE", showgrid=True, gridcolor="rgba(8,245,239,.09)", tickformat="%b %y"),
-        yaxis=dict(title="RSI (0–100)", range=[0, 100], showgrid=True, gridcolor="rgba(8,245,239,.09)", tickformat=".0f"),
+        xaxis=dict(title="SESSION DATE", showgrid=True, gridcolor="rgba(61,123,255,.09)", tickformat="%b %y"),
+        yaxis=dict(title="RSI (0–100)", range=[0, 100], showgrid=True, gridcolor="rgba(61,123,255,.09)", tickformat=".0f"),
         yaxis2=dict(title="MACD", overlaying="y", side="right", showgrid=False, tickformat=".3f")
     )
     return fig
@@ -1417,78 +818,6 @@ def render_market_news():
     return stories
 
 
-def get_study_ai_settings():
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip()
-    try:
-        secrets = st.secrets
-        api_key = api_key or str(secrets.get("OPENAI_API_KEY", "")).strip()
-        model = str(secrets.get("OPENAI_MODEL", model)).strip() or model
-    except FileNotFoundError:
-        pass
-    return api_key, model
-
-
-def request_study_tutor(
-    messages, subject, help_mode, model, api_key, image_data_uri=None
-):
-    tutor_guidance = (
-        "You are NOVA Study Studio, a supportive tutor. Help the student learn "
-        "through clear explanations, hints, worked examples on analogous "
-        "problems, outlines, feedback, and practice questions. Do not write a "
-        "complete graded submission for the student or provide answers to an "
-        "active exam. Ask a focused follow-up when the request lacks context. "
-        "Be transparent about uncertainty and distinguish facts from guesses."
-    )
-    request_messages = list(messages)
-    if image_data_uri and request_messages:
-        last_message = dict(request_messages[-1])
-        prompt_text = str(last_message.get("content", ""))
-        last_message["content"] = [
-            {"type": "text", "text": prompt_text},
-            {
-                "type": "image_url",
-                "image_url": {"url": image_data_uri},
-            },
-        ]
-        request_messages[-1] = last_message
-    payload = {
-        "model": model,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    f"{tutor_guidance}\nSubject: {subject}. "
-                    f"Requested help mode: {help_mode}."
-                )
-            },
-            *request_messages
-        ],
-        "temperature": 0.4
-    }
-    request = Request(
-        "https://api.openai.com/v1/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        },
-        method="POST"
-    )
-    with urlopen(request, timeout=45) as response:
-        result = json.loads(response.read().decode("utf-8"))
-    try:
-        answer = result["choices"][0]["message"]["content"]
-    except (IndexError, KeyError, TypeError) as error:
-        raise ValueError("The study assistant returned an invalid response.") from error
-    if not isinstance(answer, str):
-        raise ValueError("The study assistant returned a non-text response.")
-    answer = answer.strip()
-    if not answer:
-        raise ValueError("The study assistant returned an empty response.")
-    return answer
-
-
 @st.fragment(run_every="60s")
 def render_naperville_context():
     weather_col, clock_col = st.columns([1.5, 1])
@@ -1498,9 +827,9 @@ def render_naperville_context():
             unsafe_allow_html=True
         )
         components.html(
-            """<div style="font:700 2rem Rajdhani,sans-serif;color:#42d7ff;line-height:1.05"
+            """<div style="font:700 2rem Rajdhani,sans-serif;color:#38BDF8;line-height:1.05"
                          id="nova-clock-time"></div>
-               <div style="font:600 .68rem 'IBM Plex Mono',monospace;color:#8ea8c2"
+               <div style="font:600 .68rem 'IBM Plex Mono',monospace;color:#8A90C2"
                     id="nova-clock-date"></div>
                <script>
                  const timeNode = document.getElementById("nova-clock-time");
@@ -1626,10 +955,6 @@ st.session_state.radar = get_watchlist()
 
 if "asset_command" not in st.session_state:
     st.session_state.asset_command = ""
-if "study_prompt" not in st.session_state:
-    st.session_state.study_prompt = ""
-if "study_messages" not in st.session_state:
-    st.session_state.study_messages = []
 if "show_market_news" not in st.session_state:
     st.session_state.show_market_news = False
 if "active_page" not in st.session_state:
@@ -1642,7 +967,6 @@ pages = [
     ("Backtesting Lab", "↗\nBACKTEST"),
     ("Galaxy Radar", "◎\nRADAR"),
     ("Portfolio Analytics", "◈\nPORTFOLIO"),
-    ("Study Studio", "✎\nSTUDY"),
     ("System Information", "⚙\nSYSTEM")
 ]
 if st.session_state.active_page not in {page_name for page_name, _ in pages}:
@@ -1662,14 +986,13 @@ voice_col, voice_status_col = st.columns([1.1, 2])
 with voice_col:
     voice_result = voice_component(
         key="nova_voice_control",
-        default={"status": "idle", "transcript": ""},
-        response_text=st.session_state.get("last_study_response", "")
+        default={"status": "idle", "transcript": ""}
     )
 with voice_status_col:
     st.markdown(
         '<div class="nova-small">VOICE LINK / CLICK MIC TO SPEAK</div>'
-        '<div class="nova-console-note">Say a page name to navigate, or ask '
-        'a question while in Study Studio. Browser microphone permission is required.</div>',
+        '<div class="nova-console-note">Say a page name to navigate, or speak '
+        'a company or ticker. Browser microphone permission is required.</div>',
         unsafe_allow_html=True
     )
 if not isinstance(voice_result, dict):
@@ -1690,9 +1013,6 @@ if transcript and transcript != st.session_state.get("last_voice_transcript"):
         st.session_state.stock_analysis = None
         st.session_state.voice_research_pending = True
         voice_notice = f"Research request opened for {value.upper()}."
-    elif action == "study":
-        st.session_state.study_prompt = value
-        voice_notice = "Voice question captured for Study Studio."
     else:
         st.session_state.active_page = "Command Center"
         st.session_state.asset_command = value
@@ -1712,32 +1032,10 @@ elif voice_notice:
 
 with st.container(key="nova-nav-console"):
     st.markdown(
-        '<div class="nova-nav-label">HOLOGRAPHIC SYSTEM CONTROLS / SELECT A MODULE</div>',
+        '<div class="nova-nav-label">NOVA MODULES / SELECT A DESTINATION</div>',
         unsafe_allow_html=True
     )
-    nav_positions = [[0, 1, 2], [3, None, 4], [5, 6, 7]]
-    for row in nav_positions:
-        nav_columns = st.columns(3)
-        for column, page_index in zip(nav_columns, row):
-            if page_index is None:
-                column.markdown(
-                    '<div class="nova-nav-reactor"><div class="nova-reactor">'
-                    '<div class="nova-reactor-label top">NOVA / ONLINE</div>'
-                    '<div class="nova-reactor-core">NOVA</div>'
-                    '<div class="nova-reactor-label bottom">SYSTEM / READY</div>'
-                    '</div></div>',
-                    unsafe_allow_html=True
-                )
-                continue
-            destination, label = pages[page_index]
-            if column.button(
-                label,
-                key=f"nav_{destination.lower().replace(' ', '_')}",
-                type="primary" if st.session_state.active_page == destination else "secondary",
-                use_container_width=False
-            ):
-                st.session_state.active_page = destination
-                st.rerun()
+    tile_selector(pages, key="active_page")
 
 page = st.session_state.active_page
 
@@ -1956,7 +1254,7 @@ if page == "Command Center":
         '<div class="nova-small">COMMAND DECK &nbsp; • &nbsp; '
         'STOCK INTELLIGENCE &nbsp; • &nbsp; MARKET SCREENER &nbsp; • &nbsp; '
         'BACKTESTING &nbsp; • &nbsp; GALAXY RADAR &nbsp; • &nbsp; '
-        'PORTFOLIO &nbsp; • &nbsp; STUDY STUDIO</div>',
+        'PORTFOLIO &nbsp; • &nbsp; SYSTEM SETTINGS</div>',
         unsafe_allow_html=True
     )
 
@@ -2876,8 +2174,8 @@ elif page == "Portfolio Analytics":
                     )
 
                 colors = [
-                    "#62a8ff", "#a886ff", "#4079d8", "#cf8cff",
-                    "#81c4ff", "#8057c9", "#b9a2ff", "#526fe0"
+                    "#3D7BFF", "#8B5CF6", "#3D7BFF", "#C026D3",
+                    "#38BDF8", "#8B5CF6", "#8B5CF6", "#3D7BFF"
                 ]
                 fig = go.Figure(go.Pie(
                     labels=frame["Ticker"],
@@ -2885,18 +2183,18 @@ elif page == "Portfolio Analytics":
                     hole=0.62,
                     marker=dict(
                         colors=[colors[index % len(colors)] for index in range(len(frame))],
-                        line=dict(color="#090d1b", width=2)
+                        line=dict(color="#060818", width=2)
                     ),
                     hovertemplate="%{label}<br>$%{value:,.2f} (%{percent})<extra></extra>"
                 ))
                 fig.update_layout(
                     title="CURRENT ALLOCATION",
-                    template="plotly_dark",
+                    template="nova",
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="rgba(0,0,0,0)",
-                    font=dict(color="#c8d8ff", family="IBM Plex Mono, monospace"),
-                    title_font=dict(color="#9fc5ff"),
-                    legend=dict(font=dict(color="#c8d8ff"))
+                    font=dict(color="#E6E9FF", family="IBM Plex Mono, monospace"),
+                    title_font=dict(color="#38BDF8"),
+                    legend=dict(font=dict(color="#E6E9FF"))
                 )
                 st.plotly_chart(fig, use_container_width=True)
 
@@ -3187,13 +2485,13 @@ elif page == "Backtesting Lab":
             x=results.index,
             y=results["Strategy_Equity"],
             name="Strategy",
-            line=dict(color="#08f5ef", width=2)
+            line=dict(color="#3D7BFF", width=2)
         ))
         equity_chart.add_trace(go.Scatter(
             x=results.index,
             y=results["Benchmark_Equity"],
             name="Buy & Hold",
-            line=dict(color="#f4bb55", width=1.5)
+            line=dict(color="#38BDF8", width=1.5)
         ))
         for method, result_set in backtest_result["comparison"].items():
             if method == backtest_result["method"]:
@@ -3202,19 +2500,19 @@ elif page == "Backtesting Lab":
                 x=result_set["results"].index,
                 y=result_set["results"]["Strategy_Equity"],
                 name=f"{method} crossover",
-                line=dict(color="#a886ff", width=1.5),
+                line=dict(color="#8B5CF6", width=1.5),
             ))
         equity_chart.update_layout(
             title="SIMULATED EQUITY / STRATEGY VS BUY & HOLD",
-            template="plotly_dark",
+            template="nova",
             paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="#04121a",
+            plot_bgcolor="#0E1030",
             height=440,
             hovermode="x unified",
             margin=dict(l=55, r=25, t=65, b=45),
-            font=dict(family="IBM Plex Mono, monospace", color="#a6d7dc", size=10),
-            xaxis=dict(title="SESSION DATE", gridcolor="rgba(8,245,239,.09)"),
-            yaxis=dict(title="ACCOUNT VALUE (USD)", tickprefix="$", gridcolor="rgba(8,245,239,.09)")
+            font=dict(family="IBM Plex Mono, monospace", color="#E6E9FF", size=10),
+            xaxis=dict(title="SESSION DATE", gridcolor="rgba(61,123,255,.09)"),
+            yaxis=dict(title="ACCOUNT VALUE (USD)", tickprefix="$", gridcolor="rgba(61,123,255,.09)")
         )
         st.plotly_chart(equity_chart, use_container_width=True)
         drawdown = results["Strategy_Equity"] / results["Strategy_Equity"].cummax() - 1
@@ -3223,16 +2521,16 @@ elif page == "Backtesting Lab":
             y=drawdown * 100,
             name="Strategy drawdown",
             fill="tozeroy",
-            line=dict(color="#ff6489", width=1.5),
+            line=dict(color="#F43F5E", width=1.5),
         ))
         drawdown_chart.update_layout(
             title="SIMULATED DRAWDOWN",
-            template="plotly_dark",
+            template="nova",
             paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="#04121a",
+            plot_bgcolor="#0E1030",
             height=280,
-            yaxis=dict(title="DRAWDOWN (%)", ticksuffix="%", gridcolor="rgba(8,245,239,.09)"),
-            xaxis=dict(title="SESSION DATE", gridcolor="rgba(8,245,239,.09)"),
+            yaxis=dict(title="DRAWDOWN (%)", ticksuffix="%", gridcolor="rgba(61,123,255,.09)"),
+            xaxis=dict(title="SESSION DATE", gridcolor="rgba(61,123,255,.09)"),
         )
         st.plotly_chart(drawdown_chart, use_container_width=True)
         trade_log = results.loc[results["Turnover"] > 0].copy()
@@ -3307,202 +2605,6 @@ elif page == "Backtesting Lab":
         st.info("Set the test parameters, then run a backtest to compare the rule with buy-and-hold.")
 
 # -----------------------------------------
-# STUDY STUDIO
-# -----------------------------------------
-
-elif page == "Study Studio":
-
-    st.markdown('<p class="nova-eyebrow">NOVA // LEARNING SYSTEM</p>', unsafe_allow_html=True)
-    st.title("Study / Document Creator")
-    st.markdown(
-        '<div class="nova-school-note"><strong>YOUR TUTOR, NOT A SUBSTITUTE.</strong> '
-        'Use NOVA to understand concepts, plan assignments, practice, draft useful '
-        'documents, and get feedback. Review and edit every generated result.</div>',
-        unsafe_allow_html=True
-    )
-    api_key, model = get_study_ai_settings()
-    if api_key:
-        st.success(f"Study tutor connected / {escape(model)}")
-    else:
-        st.info(
-            "To activate the AI tutor, add OPENAI_API_KEY in Streamlit Cloud "
-            "App settings → Secrets. Never put the key in GitHub."
-        )
-    st.caption(
-        "Prompts and attached materials are sent to the configured OpenAI API only "
-        "when submitted. Provider usage may incur charges; do not upload sensitive information."
-    )
-
-    for message in st.session_state.study_messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
-
-    saved_documents = get_saved_documents()
-    if saved_documents:
-        saved_labels = {
-            f'{item["title"]} / {item["subject"]} / {item["created_at"]}': item
-            for item in saved_documents
-        }
-        saved_col, load_col = st.columns([4, 1])
-        selected_saved = saved_col.selectbox(
-            "Saved study work",
-            list(saved_labels),
-            key="saved_document_choice",
-        )
-        if load_col.button("LOAD", key="load_saved_document"):
-            selected = saved_labels[selected_saved]
-            st.session_state.document_title = selected["title"]
-            st.session_state.document_subject = selected["subject"]
-            st.session_state.document_editor = selected["content"]
-            st.rerun()
-
-    if "document_title" not in st.session_state:
-        st.session_state.document_title = "NOVA Study Notes"
-    if "document_subject" not in st.session_state:
-        st.session_state.document_subject = "General"
-    if "document_editor" not in st.session_state:
-        st.session_state.document_editor = ""
-
-    with st.form("study_question_form", clear_on_submit=False):
-        subject_col, mode_col = st.columns(2)
-        subject = subject_col.selectbox(
-            "Subject",
-            ["General", "Math", "Science", "History", "English / Writing", "Computer Science", "Other"],
-            key="study_subject"
-        )
-        help_mode = mode_col.selectbox(
-            "How should NOVA help?",
-            [
-                "Explain a concept",
-                "Guide me step by step",
-                "Quiz me",
-                "Review my draft",
-                "Help me plan",
-                "Generate a study guide",
-                "Summarize notes",
-                "Create practice questions",
-                "Create an essay or research outline",
-                "Create a report or business plan",
-                "Create a presentation outline",
-                "Create organized class notes",
-                "Create flashcards",
-            ],
-            key="study_help_mode"
-        )
-        st.text_area(
-            "Question, topic, or draft excerpt",
-            key="study_prompt",
-            height=140,
-            placeholder="Ask a question or describe what you are working on..."
-        )
-        study_upload = st.file_uploader(
-            "Attach notes, an assignment, or an image",
-            type=["txt", "md", "csv", "docx", "pdf", "png", "jpg", "jpeg", "webp"],
-            help="Text is extracted from TXT, Markdown, CSV, DOCX and PDF. Images are sent to vision-capable models.",
-        )
-        ask_tutor = st.form_submit_button("ASK / GENERATE", type="primary")
-
-    if ask_tutor:
-        prompt = st.session_state.study_prompt.strip()
-        api_key, model = get_study_ai_settings()
-        if not prompt and not study_upload:
-            st.warning("Enter a question or attach supported study material.")
-        elif not api_key:
-            st.error(
-                "The study assistant is not connected yet. Add OPENAI_API_KEY "
-                "to Streamlit Cloud → App settings → Secrets. The key must not "
-                "be committed to GitHub."
-            )
-        else:
-            try:
-                extracted_text, image_data_uri = ("", None)
-                upload_context = ""
-                if study_upload:
-                    extracted_text, image_data_uri = read_study_upload(
-                        study_upload.name, study_upload.getvalue()
-                    )
-                    if extracted_text.strip():
-                        upload_context = (
-                            f"\n\n[Uploaded file: {study_upload.name}]\n"
-                            f"{extracted_text}"
-                        )
-                    elif image_data_uri:
-                        prompt = prompt or "Explain the attached assignment and suggest how to approach it."
-                full_prompt = prompt + upload_context
-                history = [
-                    {"role": item["role"], "content": item["content"]}
-                    for item in st.session_state.study_messages[-10:]
-                ]
-                pending_messages = history + [{"role": "user", "content": full_prompt}]
-                with st.spinner("NOVA IS THINKING..."):
-                    answer = request_study_tutor(
-                        pending_messages,
-                        subject,
-                        help_mode,
-                        model,
-                        api_key,
-                        image_data_uri=image_data_uri,
-                    )
-                st.session_state.study_messages = pending_messages + [
-                    {"role": "assistant", "content": answer}
-                ]
-                st.session_state.last_study_response = answer
-                st.session_state.document_title = (
-                    f"{subject} {help_mode}".strip()[:100]
-                )
-                st.session_state.document_subject = subject
-                st.session_state.document_editor = answer
-                st.rerun()
-            except HTTPError as error:
-                st.error(
-                    f"The OpenAI API returned HTTP {error.code}. Check the "
-                    "configured key, model, and provider account."
-                )
-            except (URLError, TimeoutError, ValueError, KeyError, OSError) as error:
-                st.error(f"Study assistant request failed: {error}")
-
-    st.divider()
-    st.subheader("Document workspace")
-    st.text_input("Document title", key="document_title")
-    st.text_area(
-        "Edit before saving or exporting",
-        key="document_editor",
-        height=360,
-        placeholder="Generated or handwritten content appears here. You can edit it before export.",
-    )
-    save_col, format_col = st.columns([1, 2])
-    if save_col.button("SAVE STUDY WORK", type="primary"):
-        try:
-            save_document(
-                st.session_state.document_title,
-                st.session_state.document_subject,
-                st.session_state.document_editor,
-            )
-            st.success("Study work saved in Nova's private local database.")
-        except ValueError as error:
-            st.error(str(error))
-    with format_col:
-        st.caption("Downloads use your edited text, not an earlier AI response.")
-    export_columns = st.columns(4)
-    for column, file_type in zip(export_columns, EXPORTS):
-        try:
-            payload, filename, mime_type = export_document(
-                st.session_state.document_title,
-                st.session_state.document_editor,
-                file_type,
-            )
-            column.download_button(
-                f"DOWNLOAD {file_type.upper()}",
-                data=payload,
-                file_name=filename,
-                mime=mime_type,
-                disabled=not st.session_state.document_editor.strip(),
-                key=f"download_{file_type.lower().replace(' ', '_')}",
-                use_container_width=True,
-            )
-        except (ImportError, ValueError) as error:
-            column.error(f"{file_type} export unavailable: {error}")
-# -----------------------------------------
 # SYSTEM INFORMATION
 # -----------------------------------------
 
@@ -3510,19 +2612,14 @@ elif page == "System Information":
 
     st.markdown('<p class="nova-eyebrow">NOVA // CONFIGURATION & HEALTH</p>', unsafe_allow_html=True)
     st.title("System Settings")
-    status_left, status_right = st.columns(2)
-    status_left.metric(
-        "Study AI",
-        "CONNECTED" if get_study_ai_settings()[0] else "NOT CONFIGURED",
-    )
-    status_right.metric(
+    st.metric(
         "App access password",
         "CONFIGURED" if access_password else "NOT CONFIGURED",
     )
     if not access_password:
         st.warning(
             "This deployment has no NOVA_ACCESS_PASSWORD gate. Restrict access "
-            "at the hosting platform before storing private portfolio or study data."
+            "at the hosting platform before storing private portfolio data."
         )
 
     st.subheader("Weather Location")
@@ -3552,28 +2649,19 @@ elif page == "System Information":
         set_app_setting("reduce_motion", "1" if reduce_motion else "0")
         st.success("Interface preference saved.")
         st.rerun()
-    if reduce_motion:
-        st.markdown(
-            "<style>*,*::before,*::after{animation-duration:.01ms!important;"
-            "animation-iteration-count:1!important;transition-duration:.01ms!important}</style>",
-            unsafe_allow_html=True,
-        )
 
     st.subheader("Provider & Storage Status")
     st.write(
         "- **Market data:** Yahoo Finance via yfinance; no API key configured; "
         "quotes may be delayed or unavailable.\n"
         "- **Weather:** Open-Meteo geocoding and forecast APIs; no API key required.\n"
-        f"- **Study AI:** {escape(get_study_ai_settings()[1])}; "
-        f"{'server-side key configured' if get_study_ai_settings()[0] else 'OPENAI_API_KEY required'}.\n"
         "- **Voice:** browser speech recognition; requires supported browser and microphone permission.\n"
         f"- **Private local database:** `{escape(os.environ.get('NOVA_DATA_PATH', '~/.nova/nova.sqlite3'))}` "
-        "(contains portfolio, watchlist, settings, and saved study documents)."
+        "(contains portfolio, watchlist, settings, and backtest history)."
     )
     st.caption(
         f"Persistent holdings: {len(load_persisted_holdings())} • "
-        f"Radar assets: {len(get_watchlist())} • "
-        f"Saved study documents: {len(get_saved_documents())}"
+        f"Radar assets: {len(get_watchlist())}"
     )
     if st.button("REFRESH MARKET / WEATHER CACHES", key="clear_provider_caches"):
         get_market_indices.clear()
@@ -3583,11 +2671,4 @@ elif page == "System Information":
         get_portfolio_intraday_data.clear()
         get_weather_for_location.clear()
         st.success("Cached provider responses cleared.")
-
-    st.subheader("Study Session")
-    if st.button("CLEAR THIS SESSION'S STUDY CONVERSATION", key="clear_study_history"):
-        st.session_state.study_messages = []
-        st.session_state.pop("last_study_response", None)
-        st.success("This browser session's conversation was cleared.")
-        st.rerun()
 
