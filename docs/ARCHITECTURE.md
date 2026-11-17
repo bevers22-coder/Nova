@@ -9,6 +9,8 @@
   settings, the watchlist, and backtest runs.
 - `modules/market_engine.py` is the shared boundary for market downloads,
   company fundamentals, and symbol search.
+- `data/news.py` aggregates and caches RSS headlines configured in
+  `config/news_sources.py`.
 - `modules/backtesting.py` validates input prices, shifts close-based signals to
   the next session, and simulates separately charged commission and slippage.
 - `modules/storage.py` persists backtest parameters, metric summaries, provider,

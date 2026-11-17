@@ -3,12 +3,11 @@ import json
 import hmac
 import os
 import sqlite3
-import xml.etree.ElementTree as ET
 from datetime import datetime
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -17,6 +16,14 @@ import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
+from config.news_sources import NEWS_SOURCES
+from data.news import (
+    clear_news_cache,
+    fetch_news,
+    last_news_error,
+    last_successful_update,
+    relative_time,
+)
 from modules.backtesting import BACKTEST_ENGINE_VERSION, VeyroBacktester
 from modules.market_engine import MarketDataUnavailable, market_engine
 from modules.portfolio import calculate_portfolio_analytics
@@ -739,83 +746,61 @@ def describe_weather_code(code):
     return descriptions.get(int(code), "Conditions unavailable")
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def get_news(feed_url, limit=8):
-    request = Request(feed_url, headers={"User-Agent": "NovaMarketIntelligence/1.0"})
-    with urlopen(request, timeout=3) as response:
-        root = ET.fromstring(response.read())
+def render_news_panel():
+    category = tile_selector(tuple(NEWS_SOURCES), key="news_category")
+    if st.button("REFRESH NEWS", key="refresh_news"):
+        clear_news_cache()
 
-    stories = []
-    for item in root.findall(".//item")[:limit]:
-        title = item.findtext("title", default="").strip()
-        link = item.findtext("link", default="").strip()
-        if title and link.startswith(("https://", "http://")):
-            stories.append({
-                "Headline": title,
-                "Publisher": item.findtext("source", default="News feed").strip(),
-                "Published": item.findtext("pubDate", default="").strip(),
-                "Link": link
-            })
-    return stories
-
-
-def render_news_feed(title, feed_url):
-    st.markdown(f'<div class="nova-small">{title}</div>', unsafe_allow_html=True)
-    try:
-        with st.spinner("CONNECTING TO NEWS FEED..."):
-            stories = get_news(feed_url)
-    except (OSError, TimeoutError, ValueError, ET.ParseError) as error:
-        st.warning(f"{title} is temporarily unavailable ({error}).")
-        return []
+    stories = fetch_news(category, limit=15)
+    last_updated = last_successful_update(category)
+    setting_key = f"news_last_success_{category.lower()}"
+    if stories and last_updated:
+        updated_text = last_updated.isoformat(timespec="seconds")
+        if get_app_setting(setting_key) != updated_text:
+            set_app_setting(setting_key, updated_text)
+    else:
+        updated_text = get_app_setting(setting_key)
 
     if not stories:
-        st.info("No headlines are available from this feed right now.")
-        return []
-
-    for story in stories:
-        title_text = escape(story["Headline"])
-        publisher = escape(story["Publisher"])
-        published = escape(story["Published"])
-        link = escape(story["Link"], quote=True)
-        st.markdown(
-            f'<a class="nova-headline-card" href="{link}" target="_blank" '
-            f'rel="noopener noreferrer">{title_text}'
-            f'<span class="nova-headline-meta">{publisher} &nbsp; / &nbsp; '
-            f'{published}</span></a>',
-            unsafe_allow_html=True
+        last_success = (
+            pd.Timestamp(updated_text).to_pydatetime().astimezone().strftime(
+                "%b %d, %I:%M %p %Z"
+            )
+            if updated_text else "not available yet"
         )
-    return stories
-
-
-def render_market_news():
-    market_feed = (
-        "https://news.google.com/rss/search?q="
-        f"{quote('stock market stocks earnings finance')}"
-        "&hl=en-US&gl=US&ceid=US:en"
-    )
-    local_feed = (
-        "https://news.google.com/rss/search?q="
-        f"{quote('Naperville OR Chicago Illinois local business news')}"
-        "&hl=en-US&gl=US&ceid=US:en"
-    )
-    market_col, local_col = st.columns(2)
-    with market_col:
-        market_stories = render_news_feed("MARKET & STOCK NEWS", market_feed)
-    with local_col:
-        local_stories = render_news_feed("NAPERVILLE / CHICAGO AREA", local_feed)
-
-    stories = market_stories + local_stories
-    if stories:
-        ticker_text = "   ✦   ".join(
-            escape(story["Headline"]) for story in stories
-        ) + "   ✦   "
+        error = last_news_error(category)
+        details = f" {escape(error)}" if error else ""
         st.markdown(
-            '<div class="nova-headline-rail"><div class="nova-headline-track">'
-            f'<span>{ticker_text}</span><span aria-hidden="true">{ticker_text}</span>'
-            '</div></div>',
-            unsafe_allow_html=True
+            '<div class="nova-news-unavailable"><strong>News unavailable</strong>'
+            f'<br>{escape(category)} headlines could not be loaded.{details}'
+            f'<br><span>Last successful update: {escape(last_success)}</span></div>',
+            unsafe_allow_html=True,
         )
-    return stories
+        return
+
+    news_columns = st.columns(3)
+    for index, story in enumerate(stories):
+        title = escape(story["title"])
+        source = escape(story["source"])
+        link = escape(story["link"], quote=True)
+        age = escape(relative_time(story["published"]))
+        with news_columns[index % len(news_columns)]:
+            st.markdown(
+                f'<a class="nova-news-card" href="{link}" target="_blank" '
+                f'rel="noopener noreferrer">{title}'
+                f'<span class="nova-news-meta">{source} &nbsp; / &nbsp; '
+                f'{age}</span></a>',
+                unsafe_allow_html=True,
+            )
+
+    if last_updated:
+        display_time = last_updated.astimezone().strftime(
+            "%b %d, %I:%M %p %Z"
+        )
+        st.caption(
+            f"RSS sources: {', '.join(source['source'] for source in NEWS_SOURCES[category])} "
+            f"• Last updated: {display_time} • {category} headlines"
+        )
 
 
 @st.fragment(run_every="60s")
@@ -955,8 +940,6 @@ st.session_state.radar = get_watchlist()
 
 if "asset_command" not in st.session_state:
     st.session_state.asset_command = ""
-if "show_market_news" not in st.session_state:
-    st.session_state.show_market_news = False
 if "active_page" not in st.session_state:
     st.session_state.active_page = "Command Center"
 
@@ -1238,18 +1221,8 @@ if page == "Command Center":
         )
         st.caption("Movers are limited to your saved holdings and radar assets; values use available historical market data.")
     st.divider()
-    st.subheader("Live Intelligence Feeds")
-    if st.button(
-        "REFRESH LIVE HEADLINES" if st.session_state.show_market_news
-        else "LOAD LIVE HEADLINES",
-        key="load_market_news"
-    ):
-        st.session_state.show_market_news = True
-        get_news.clear()
-    if st.session_state.show_market_news:
-        render_market_news()
-    else:
-        st.caption("Live news feeds load when requested.")
+    st.subheader("Live Market News")
+    render_news_panel()
     st.markdown(
         '<div class="nova-small">COMMAND DECK &nbsp; • &nbsp; '
         'STOCK INTELLIGENCE &nbsp; • &nbsp; MARKET SCREENER &nbsp; • &nbsp; '
@@ -2670,5 +2643,6 @@ elif page == "System Information":
         get_portfolio_data.clear()
         get_portfolio_intraday_data.clear()
         get_weather_for_location.clear()
+        clear_news_cache()
         st.success("Cached provider responses cleared.")
 

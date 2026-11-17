@@ -2,12 +2,10 @@
 
 Nova is a Streamlit market-research dashboard with an animated sci-fi HUD.
 
-The command center includes Naperville, Illinois weather, Chicago-area and
-market headlines on request, and click-to-start browser voice controls. Its
-control deck replaces the sidebar, and voice commands can navigate pages or
-enter a ticker. Animated signal displays and a scrolling headline ticker add
-live motion. Weather and news load only when requested, so an unavailable
-external feed cannot hold up the initial dashboard. The market screener
+The command center includes Naperville, Illinois weather, categorized Markets,
+Stocks, Economy, Crypto, Tech, and Sports headlines, and click-to-start browser
+voice controls. Its control deck replaces the sidebar, and voice commands can
+navigate pages or enter a ticker. The market screener
 combines price history and Yahoo Finance company-profile fundamentals (including
 market cap, valuation, growth, dividends, margins, leverage, and returns on
 equity/assets) with technical filters. Screening configurations persist in the
