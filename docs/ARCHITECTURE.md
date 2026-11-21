@@ -6,7 +6,8 @@
   and cached fetch helpers. `ui/theme.py` defines the shared CSS and Plotly
   template; `ui/components.py` provides reusable button-tile selection.
 - `modules/storage.py` owns private local SQLite persistence for holdings,
-  settings, the watchlist, and backtest runs.
+  settings, and backtest runs. `db/storage.py` persists Galaxy Radar items in
+  `data/nova.db`.
 - `modules/market_engine.py` is the shared boundary for market downloads,
   company fundamentals, and symbol search.
 - `data/news.py` aggregates and caches RSS headlines configured in

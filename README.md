@@ -31,9 +31,9 @@ shown as unavailable when no supported source can provide the requested data.
 
 The private portfolio is preloaded with NVDA (1), ORCL (5), PLTR (1), MRVL (2),
 FTNT (1), ABBV (1), MP (1), and PG (12). No purchase prices or cost basis are
-assumed. Holdings, optional per-share cost basis, watchlist, saved screener
-configurations, and settings persist in a local SQLite database with owner-only
-file permissions. Without `NOVA_ACCESS_PASSWORD`,
+assumed. Holdings, saved screener configurations, and settings persist in the
+private local SQLite database. Galaxy Radar items persist separately in
+`data/nova.db` until explicitly removed. Without `NOVA_ACCESS_PASSWORD`,
 the app runs in public mode and shows a warning: anyone who can reach the app
 may view this data. Configure a password to restrict access before deploying
 privately. Today's P&L uses the latest

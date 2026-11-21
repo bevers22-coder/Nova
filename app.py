@@ -24,6 +24,13 @@ from data.news import (
     relative_time,
 )
 from data.weather import get_weather_for_location
+from db.storage import (
+    add_radar_item,
+    clear_radar_items,
+    get_radar_tickers,
+    initialize_radar_storage,
+    remove_radar_item,
+)
 from modules.backtesting import BACKTEST_ENGINE_VERSION, VeyroBacktester
 from modules.live_tasks import submit_live_task
 from modules.market_engine import MarketDataUnavailable, market_engine
@@ -31,14 +38,12 @@ from modules.market_schedule import get_us_market_schedule
 from modules.portfolio import calculate_portfolio_analytics
 from modules.screener import apply_screener_filters
 from modules.storage import (
-    add_to_watchlist,
     get_app_setting,
     get_backtest_runs,
     get_holdings as load_persisted_holdings,
     get_watchlist,
     initialize_storage,
     normalize_ticker,
-    remove_from_watchlist,
     remove_holding,
     save_backtest_run,
     save_holding,
@@ -81,7 +86,8 @@ if access_password:
 
 try:
     initialize_storage()
-except (OSError, ValueError) as error:
+    initialize_radar_storage(get_watchlist())
+except (OSError, sqlite3.Error, ValueError) as error:
     st.error(f"Nova's private local storage could not be opened: {error}")
     st.stop()
 
@@ -1324,7 +1330,7 @@ if "weather_location" not in st.session_state:
 st.session_state.portfolio = {
     ticker: holding["shares"] for ticker, holding in persisted_holdings.items()
 }
-st.session_state.radar = get_watchlist()
+st.session_state.radar = get_radar_tickers()
 
 if "asset_command" not in st.session_state:
     st.session_state.asset_command = ""
@@ -1726,8 +1732,8 @@ elif page == "Stock Intelligence":
             with radar_col:
                 st.subheader("Galaxy Radar")
                 if st.button("ADD TO GALAXY RADAR", key="add_analyzed_asset"):
-                    add_to_watchlist(ticker)
-                    st.session_state.radar = get_watchlist()
+                    add_radar_item(ticker)
+                    st.session_state.radar = get_radar_tickers()
                     st.success(f"{ticker} saved to the persistent radar watchlist.")
 
             st.caption(
@@ -2141,8 +2147,8 @@ elif page == "Galaxy Radar":
             match = discover_stock(new_ticker)
             if match:
                 ticker = match["symbol"]
-                add_to_watchlist(ticker)
-                st.session_state.radar = get_watchlist()
+                add_radar_item(ticker)
+                st.session_state.radar = get_radar_tickers()
                 st.success(
                     f"{match.get('longname') or match.get('shortname')} "
                     f"({ticker}) saved to the radar."
@@ -2161,6 +2167,16 @@ elif page == "Galaxy Radar":
                 data = get_stock_data(ticker, "1y")
                 if data.empty:
                     radar_errors.append(f"{ticker}: no current price history")
+                    radar_rows.append({
+                        "Ticker": ticker,
+                        "Latest Price": None,
+                        "Day Change (%)": None,
+                        "1Y Return (%)": None,
+                        "Volatility (%)": None,
+                        "Sharpe": None,
+                        "Last Updated": "unavailable",
+                        "Status": "DATA UNAVAILABLE",
+                    })
                     continue
                 metrics = calculate_metrics(data)
                 radar_rows.append({
@@ -2171,6 +2187,7 @@ elif page == "Galaxy Radar":
                     "Volatility (%)": metrics["Volatility"],
                     "Sharpe": metrics["Sharpe"],
                     "Last Updated": str(data.index[-1]),
+                    "Status": "Available",
                 })
                 daily_angle = np.radians((metrics["Daily Change"] + 10) * 18)
                 distance = 18 + min(abs(metrics["Total Return"]), 80) / 100 * 28
@@ -2184,8 +2201,18 @@ elif page == "Galaxy Radar":
                 )
             except Exception as error:
                 radar_errors.append(f"{ticker}: {error}")
+                radar_rows.append({
+                    "Ticker": ticker,
+                    "Latest Price": None,
+                    "Day Change (%)": None,
+                    "1Y Return (%)": None,
+                    "Volatility (%)": None,
+                    "Sharpe": None,
+                    "Last Updated": "unavailable",
+                    "Status": f"DATA UNAVAILABLE: {error}",
+                })
 
-        if radar_rows:
+        if radar_points:
             st.markdown(
                 '<div class="nova-radar-display">'
                 '<div class="nova-radar-crosshair"></div>'
@@ -2198,23 +2225,42 @@ elif page == "Galaxy Radar":
                 "distance reflects the magnitude of the 1-year return. This is a "
                 "visualization of historical prices, not a trading signal."
             )
-            st.dataframe(
-                pd.DataFrame(radar_rows),
-                use_container_width=True,
-                hide_index=True
-            )
+        st.dataframe(
+            pd.DataFrame(radar_rows),
+            use_container_width=True,
+            hide_index=True,
+        )
         if radar_errors:
             st.warning("Some radar assets are unavailable: " + "; ".join(radar_errors))
         st.caption("Source and latest available history date are shown per row; values are historical, not real-time.")
-        remove_choice = st.selectbox(
-            "Remove an asset from radar",
-            st.session_state.radar,
-            key="radar_remove_choice",
-        )
-        if st.button("REMOVE FROM RADAR"):
-            remove_from_watchlist(remove_choice)
-            st.session_state.radar = get_watchlist()
+        st.subheader("Manage radar assets")
+        for ticker in st.session_state.radar:
+            label_col, remove_col = st.columns([5, 1])
+            label_col.write(ticker)
+            if remove_col.button("REMOVE", key=f"remove_radar_{ticker}"):
+                remove_radar_item(ticker)
+                st.session_state.radar = get_radar_tickers()
+                st.session_state.pop("_radar_clear_all_confirm", None)
+                st.rerun()
+
+        if st.button("CLEAR ALL RADAR ASSETS", key="start_radar_clear_all"):
+            st.session_state["_radar_clear_all_confirm"] = True
             st.rerun()
+        if st.session_state.get("_radar_clear_all_confirm"):
+            st.warning("Confirm that you want to remove every radar asset.")
+            confirm_col, cancel_col = st.columns(2)
+            if confirm_col.button(
+                "CONFIRM CLEAR ALL",
+                key="confirm_radar_clear_all",
+                type="primary",
+            ):
+                clear_radar_items()
+                st.session_state.radar = []
+                st.session_state.pop("_radar_clear_all_confirm", None)
+                st.rerun()
+            if cancel_col.button("CANCEL", key="cancel_radar_clear_all"):
+                st.session_state.pop("_radar_clear_all_confirm", None)
+                st.rerun()
     else:
         st.info("Your galaxy radar is waiting for its first asset.")
 
@@ -2992,7 +3038,7 @@ elif page == "System Information":
     st.markdown("[Open-Meteo current terms](https://open-meteo.com/en/terms)")
     st.caption(
         f"Persistent holdings: {len(load_persisted_holdings())} • "
-        f"Radar assets: {len(get_watchlist())}"
+        f"Radar assets: {len(get_radar_tickers())}"
     )
     if st.button("REFRESH MARKET / WEATHER CACHES", key="clear_provider_caches"):
         get_market_indices.clear()
