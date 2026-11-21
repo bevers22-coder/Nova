@@ -169,6 +169,53 @@ hr {
     color: #E6E9FF;
     font: 700 2rem 'Rajdhani', sans-serif;
 }
+.nova-weather-icon {
+    display: inline-block;
+    margin-right: 8px;
+    color: #38BDF8;
+    font: 700 1.8rem 'Rajdhani', sans-serif;
+}
+.nova-weather-day {
+    min-height: 72px;
+    padding: 8px 10px;
+    border: 1px solid rgba(61, 123, 255, .22);
+    background: rgba(14, 16, 48, .82);
+    color: #E6E9FF;
+    font-size: .68rem;
+    line-height: 1.6;
+}
+.nova-weather-day strong { color: #38BDF8; }
+.nova-status-badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border: 1px solid currentColor;
+    border-radius: 2px;
+    font: 600 .62rem 'IBM Plex Mono', monospace;
+    letter-spacing: .08em;
+    vertical-align: middle;
+}
+.nova-status-real-time { color: #34D399; }
+.nova-status-delayed { color: #FBBF24; }
+.nova-status-historical { color: #8A90C2; }
+.nova-count-metric {
+    min-height: 74px;
+    padding: 12px 14px;
+    border: 1px solid var(--nova-line);
+    border-radius: 2px;
+    background: linear-gradient(145deg, rgba(20, 18, 58, .94), rgba(20, 18, 58, .97));
+}
+.nova-count-label {
+    color: #8A90C2;
+    font: 500 .65rem 'IBM Plex Mono', monospace;
+    letter-spacing: .09em;
+    text-transform: uppercase;
+}
+.nova-count-value {
+    margin-top: 6px;
+    color: #38BDF8;
+    font: 700 1.65rem 'Rajdhani', sans-serif;
+    line-height: 1.1;
+}
 .nova-orbit-wrap {
     display: grid;
     place-items: center;
@@ -279,6 +326,17 @@ hr {
     color: var(--nova-cyan);
     font-size: .72rem;
     letter-spacing: .08em;
+}
+.nova-ticker-item {
+    display: inline-block;
+    padding: 10px 20px;
+    color: #E6E9FF;
+    font-size: .72rem;
+    letter-spacing: .04em;
+}
+.nova-ticker-item strong {
+    color: #38BDF8;
+    margin-right: 6px;
 }
 .nova-headline-track:hover {
     animation-play-state: paused;
@@ -493,6 +551,8 @@ hr {
     *, *::before, *::after {
         animation-duration: .01ms !important;
         animation-iteration-count: 1 !important;
+        transition-duration: .01ms !important;
+        scroll-behavior: auto !important;
     }
     .nova-headline-rail { overflow-x: auto; }
 }

@@ -11,6 +11,14 @@
   company fundamentals, and symbol search.
 - `data/news.py` aggregates and caches RSS headlines configured in
   `config/news_sources.py`.
+- `data/weather.py` geocodes the selected city and caches a three-day
+  Open-Meteo forecast; `modules/live_tasks.py` keeps provider requests off the
+  Streamlit render path.
+- `modules/market_schedule.py` computes an explicitly approximate weekday
+  US-equity schedule and countdown.
+- Command Center live panels use Streamlit fragments and an in-process bounded
+  worker pool; quote and weather provenance is labeled as delayed or
+  historical rather than real-time.
 - `modules/backtesting.py` validates input prices, shifts close-based signals to
   the next session, and simulates separately charged commission and slippage.
 - `modules/storage.py` persists backtest parameters, metric summaries, provider,

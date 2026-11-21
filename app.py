@@ -3,11 +3,9 @@ import json
 import hmac
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
-from urllib.parse import quote
-from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -15,6 +13,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
+from requests.exceptions import RequestException
 
 from config.news_sources import NEWS_SOURCES
 from data.news import (
@@ -24,8 +23,11 @@ from data.news import (
     last_successful_update,
     relative_time,
 )
+from data.weather import get_weather_for_location
 from modules.backtesting import BACKTEST_ENGINE_VERSION, VeyroBacktester
+from modules.live_tasks import submit_live_task
 from modules.market_engine import MarketDataUnavailable, market_engine
+from modules.market_schedule import get_us_market_schedule
 from modules.portfolio import calculate_portfolio_analytics
 from modules.screener import apply_screener_filters
 from modules.storage import (
@@ -43,7 +45,7 @@ from modules.storage import (
     set_app_setting,
 )
 from modules.voice_commands import parse_voice_command
-from ui.components import tile_selector
+from ui.components import count_up_metric, tile_selector
 from ui.theme import apply_theme
 
 # -----------------------------------------
@@ -94,7 +96,8 @@ voice_component = components.declare_component(
     path=str(Path(__file__).parent / "voice_component")
 )
 
-apply_theme(reduce_motion=get_app_setting("reduce_motion", "0") == "1")
+reduce_motion_enabled = get_app_setting("reduce_motion", "0") == "1"
+apply_theme(reduce_motion=reduce_motion_enabled)
 
 # -----------------------------------------
 # DATA FUNCTIONS
@@ -196,20 +199,6 @@ def get_market_indices():
             "timing": data.attrs.get("timing", "HISTORICAL"),
         }
     return snapshot
-
-
-def get_us_market_schedule_status():
-    current = datetime.now(ZoneInfo("America/New_York"))
-    minute_of_day = current.hour * 60 + current.minute
-    if current.weekday() >= 5:
-        return "CLOSED", current
-    if 9 * 60 + 30 <= minute_of_day < 16 * 60:
-        return "REGULAR HOURS", current
-    if 4 * 60 <= minute_of_day < 9 * 60 + 30:
-        return "PRE-MARKET", current
-    if 16 * 60 <= minute_of_day < 20 * 60:
-        return "AFTER-HOURS", current
-    return "CLOSED", current
 
 
 @st.cache_data(ttl=300)
@@ -698,38 +687,6 @@ def screen_ticker(ticker, benchmark_returns=None):
     }
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def get_weather_for_location(location):
-    cleaned_location = str(location).strip()
-    if not cleaned_location:
-        raise ValueError("Enter a location before requesting weather.")
-    geocoding_url = (
-        "https://geocoding-api.open-meteo.com/v1/search?name="
-        f"{quote(cleaned_location)}&count=1&language=en&format=json"
-    )
-    with urlopen(geocoding_url, timeout=5) as response:
-        geocoding = json.loads(response.read().decode("utf-8"))
-    places = geocoding.get("results") or []
-    if not places:
-        raise ValueError(f"No weather location matched “{cleaned_location}”.")
-    place = places[0]
-    query = (
-        "latitude={latitude}&longitude={longitude}"
-        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
-        "precipitation,weather_code,wind_speed_10m"
-        "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset"
-        "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch"
-        "&timezone=auto&forecast_days=5"
-    ).format(latitude=place["latitude"], longitude=place["longitude"])
-    with urlopen(f"https://api.open-meteo.com/v1/forecast?{query}", timeout=5) as response:
-        weather = json.loads(response.read().decode("utf-8"))
-    weather["resolved_location"] = ", ".join(
-        part for part in (place.get("name"), place.get("admin1"), place.get("country"))
-        if part
-    )
-    return weather
-
-
 def describe_weather_code(code):
     descriptions = {
         0: "Clear sky", 1: "Mostly clear", 2: "Partly cloudy",
@@ -746,72 +703,292 @@ def describe_weather_code(code):
     return descriptions.get(int(code), "Conditions unavailable")
 
 
-def render_news_panel():
-    category = tile_selector(tuple(NEWS_SOURCES), key="news_category")
-    if st.button("REFRESH NEWS", key="refresh_news"):
-        clear_news_cache()
+def weather_icon(code):
+    weather_code = int(code)
+    if weather_code == 0:
+        return "☀"
+    if weather_code in {1, 2, 3}:
+        return "☁"
+    if weather_code in {45, 48}:
+        return "〰"
+    if weather_code in {51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82}:
+        return "☂"
+    if weather_code in {71, 73, 75, 77, 85, 86}:
+        return "❄"
+    if weather_code in {95, 96, 99}:
+        return "ϟ"
+    return "•"
 
-    stories = fetch_news(category, limit=15)
-    last_updated = last_successful_update(category)
-    setting_key = f"news_last_success_{category.lower()}"
-    if stories and last_updated:
-        updated_text = last_updated.isoformat(timespec="seconds")
-        if get_app_setting(setting_key) != updated_text:
-            set_app_setting(setting_key, updated_text)
-    else:
-        updated_text = get_app_setting(setting_key)
 
-    if not stories:
-        last_success = (
-            pd.Timestamp(updated_text).to_pydatetime().astimezone().strftime(
-                "%b %d, %I:%M %p %Z"
-            )
-            if updated_text else "not available yet"
+@st.fragment(run_every="15s")
+def render_market_schedule():
+    schedule = get_us_market_schedule()
+    hours, seconds = divmod(schedule.seconds_to_event, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    countdown = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    st.markdown(
+        f'<div class="nova-hud-strip">US EQUITY SCHEDULE / '
+        f'{escape(schedule.status)} &nbsp; / &nbsp; '
+        f'{escape(schedule.event_label)} {countdown} '
+        '<span class="nova-status-badge nova-status-real-time">REAL-TIME</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        f"Source: New York system clock • updated "
+        f"{schedule.current.strftime('%b %d, %I:%M:%S %p %Z')} • "
+        "weekday-hours estimate; holidays and special sessions may differ."
+    )
+
+
+def _retry_is_due(session_key):
+    retry_at = st.session_state.get(session_key)
+    return (
+        not retry_at
+        or datetime.now(timezone.utc)
+        >= datetime.fromisoformat(retry_at).astimezone(timezone.utc)
+    )
+
+
+@st.fragment(run_every="5s")
+def render_market_pulse():
+    if st.button("REFRESH MARKET INDEX DATA", key="refresh_market_indices"):
+        get_market_indices.clear()
+        future = st.session_state.get("_market_snapshot_future")
+        if future is not None:
+            future.cancel()
+            st.session_state.pop("_market_snapshot_future", None)
+        st.session_state.pop("_market_snapshot_error", None)
+        st.session_state.pop("_market_snapshot_retry_at", None)
+
+    future = st.session_state.get("_market_snapshot_future")
+    if future is not None and future.done():
+        try:
+            snapshot = future.result()
+        except (MarketDataUnavailable, ValueError, TypeError) as error:
+            st.session_state["_market_snapshot_error"] = str(error)
+            st.session_state["_market_snapshot_retry_at"] = (
+                datetime.now(timezone.utc) + timedelta(seconds=60)
+            ).isoformat(timespec="seconds")
+        else:
+            st.session_state.market_snapshot = snapshot
+            st.session_state.market_snapshot_updated_at = datetime.now(
+                timezone.utc
+            ).isoformat(timespec="seconds")
+            if snapshot:
+                st.session_state.pop("_market_snapshot_error", None)
+                st.session_state.pop("_market_snapshot_retry_at", None)
+            else:
+                st.session_state["_market_snapshot_error"] = (
+                    "The provider returned no usable index prices."
+                )
+                st.session_state["_market_snapshot_retry_at"] = (
+                    datetime.now(timezone.utc) + timedelta(seconds=60)
+                ).isoformat(timespec="seconds")
+        st.session_state.pop("_market_snapshot_future", None)
+
+    if (
+        st.session_state.get("_market_snapshot_future") is None
+        and _retry_is_due("_market_snapshot_retry_at")
+    ):
+        st.session_state["_market_snapshot_requested_at"] = (
+            datetime.now(timezone.utc).isoformat(timespec="seconds")
         )
-        error = last_news_error(category)
-        details = f" {escape(error)}" if error else ""
-        st.markdown(
-            '<div class="nova-news-unavailable"><strong>News unavailable</strong>'
-            f'<br>{escape(category)} headlines could not be loaded.{details}'
-            f'<br><span>Last successful update: {escape(last_success)}</span></div>',
+        st.session_state["_market_snapshot_future"] = submit_live_task(
+            get_market_indices
+        )
+
+    market_snapshot = st.session_state.get("market_snapshot", {})
+    if market_snapshot:
+        index_columns = st.columns(4)
+        for column, (label, quote) in zip(index_columns, market_snapshot.items()):
+            with column:
+                count_up_metric(
+                    label,
+                    quote["price"],
+                    decimals=2,
+                    reduce_motion=reduce_motion_enabled,
+                )
+                if quote["change_pct"] is not None:
+                    column.caption(f'{quote["change_pct"]:+.2f}%')
+        latest_index_time = max(
+            quote["as_of"] for quote in market_snapshot.values()
+        )
+        first_quote = next(iter(market_snapshot.values()))
+        st.caption(
+            f'{escape(str(first_quote["source"]))} • data through '
+            f'{escape(str(latest_index_time))} • fetched '
+            f'{escape(str(first_quote["fetched_at"] or "time unavailable"))} • '
+            f'<span class="nova-status-badge nova-status-historical">HISTORICAL</span>',
             unsafe_allow_html=True,
         )
-        return
-
-    news_columns = st.columns(3)
-    for index, story in enumerate(stories):
-        title = escape(story["title"])
-        source = escape(story["source"])
-        link = escape(story["link"], quote=True)
-        age = escape(relative_time(story["published"]))
-        with news_columns[index % len(news_columns)]:
-            st.markdown(
-                f'<a class="nova-news-card" href="{link}" target="_blank" '
-                f'rel="noopener noreferrer">{title}'
-                f'<span class="nova-news-meta">{source} &nbsp; / &nbsp; '
-                f'{age}</span></a>',
-                unsafe_allow_html=True,
+        if st.session_state.get("_market_snapshot_error"):
+            st.warning(
+                "The latest index refresh failed; showing the previous "
+                f"snapshot. ({st.session_state['_market_snapshot_error']})"
             )
-
-    if last_updated:
-        display_time = last_updated.astimezone().strftime(
-            "%b %d, %I:%M %p %Z"
+    elif st.session_state.get("_market_snapshot_error"):
+        st.warning(
+            "Market index data is unavailable: "
+            f'{st.session_state["_market_snapshot_error"]}'
         )
         st.caption(
-            f"RSS sources: {', '.join(source['source'] for source in NEWS_SOURCES[category])} "
-            f"• Last updated: {display_time} • {category} headlines"
+            "Yahoo Finance • request time "
+            f'{st.session_state.get("_market_snapshot_requested_at", "unavailable")} • '
+            '<span class="nova-status-badge nova-status-historical">HISTORICAL</span>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.caption(
+            "Yahoo Finance • request started "
+            f'{st.session_state.get("_market_snapshot_requested_at", "just now")} • '
+            '<span class="nova-status-badge nova-status-historical">HISTORICAL</span>',
+            unsafe_allow_html=True,
         )
 
 
-@st.fragment(run_every="60s")
+def _fetch_watchlist_quotes(symbols):
+    prices = get_portfolio_intraday_data(tuple(symbols))
+    if prices.empty:
+        raise MarketDataUnavailable("No intraday quote data was returned.")
+
+    quotes = []
+    for symbol in symbols:
+        if symbol not in prices:
+            quotes.append({"ticker": symbol, "price": None, "as_of": None})
+            continue
+        series = prices[symbol].dropna()
+        quotes.append({
+            "ticker": symbol,
+            "price": float(series.iloc[-1]) if not series.empty else None,
+            "as_of": pd.Timestamp(series.index[-1]) if not series.empty else None,
+        })
+    return {
+        "quotes": quotes,
+        "source": prices.attrs.get("source", "Yahoo Finance"),
+        "fetched_at": prices.attrs.get(
+            "fetched_at",
+            datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        ),
+    }
+
+
+@st.fragment(run_every="5s")
+def render_watchlist_ticker():
+    symbols = tuple(dict.fromkeys([
+        *st.session_state.portfolio,
+        *st.session_state.radar,
+    ]))
+    future = st.session_state.get("_watchlist_quote_future")
+    future_symbols = st.session_state.get("_watchlist_quote_symbols")
+    if future_symbols != symbols:
+        if future is not None:
+            future.cancel()
+        st.session_state.pop("_watchlist_quote_snapshot", None)
+        st.session_state.pop("_watchlist_quote_error", None)
+        st.session_state.pop("_watchlist_quote_retry_at", None)
+        st.session_state["_watchlist_quote_symbols"] = symbols
+        st.session_state.pop("_watchlist_quote_future", None)
+        future = None
+
+    if future is not None and future.done():
+        try:
+            snapshot = future.result()
+        except (MarketDataUnavailable, ValueError, TypeError) as error:
+            st.session_state["_watchlist_quote_error"] = str(error)
+            st.session_state["_watchlist_quote_retry_at"] = (
+                datetime.now(timezone.utc) + timedelta(seconds=60)
+            ).isoformat(timespec="seconds")
+            st.session_state.pop("_watchlist_quote_snapshot", None)
+        else:
+            st.session_state["_watchlist_quote_snapshot"] = snapshot
+            st.session_state.pop("_watchlist_quote_error", None)
+            st.session_state.pop("_watchlist_quote_retry_at", None)
+        st.session_state.pop("_watchlist_quote_future", None)
+        future = None
+
+    if (
+        symbols and future is None
+        and _retry_is_due("_watchlist_quote_retry_at")
+    ):
+        st.session_state["_watchlist_quote_requested_at"] = (
+            datetime.now(timezone.utc).isoformat(timespec="seconds")
+        )
+        st.session_state["_watchlist_quote_future"] = submit_live_task(
+            _fetch_watchlist_quotes,
+            symbols,
+        )
+
+    snapshot = st.session_state.get("_watchlist_quote_snapshot", {})
+    if st.session_state.get("_watchlist_quote_symbols") != symbols:
+        snapshot = {}
+    if not symbols:
+        st.caption("Ticker tape is idle until you add holdings or radar symbols.")
+        return
+    if snapshot.get("quotes"):
+        ticker_parts = []
+        for quote in snapshot["quotes"]:
+            price_text = (
+                f'${quote["price"]:,.2f}'
+                if quote["price"] is not None else "DATA UNAVAILABLE"
+            )
+            ticker_parts.append(
+                f'<span class="nova-ticker-item">'
+                f'<strong>{escape(quote["ticker"])}</strong> '
+                f'{price_text}</span>'
+            )
+        ticker_text = "".join(ticker_parts)
+        animation_phase = datetime.now(timezone.utc).timestamp() % 54
+        st.markdown(
+            '<div class="nova-headline-rail nova-ticker-rail">'
+            f'<div class="nova-headline-track" style="animation-delay:-{animation_phase:.2f}s">'
+            f'{ticker_text}{ticker_text}</div></div>',
+            unsafe_allow_html=True,
+        )
+        as_of = max(
+            (quote["as_of"] for quote in snapshot["quotes"] if quote["as_of"] is not None),
+            default=None,
+        )
+        st.caption(
+            f'{escape(str(snapshot["source"]))} • latest bar '
+            f'{escape(str(as_of or "unavailable"))} • '
+            f'fetched {escape(str(snapshot["fetched_at"]))} • '
+            '<span class="nova-status-badge nova-status-delayed">DELAYED</span> '
+            "Free intraday data is not guaranteed to be real-time.",
+            unsafe_allow_html=True,
+        )
+    elif st.session_state.get("_watchlist_quote_error"):
+        st.warning(
+            "Watchlist quotes are unavailable: "
+            f'{st.session_state["_watchlist_quote_error"]}'
+        )
+        st.caption(
+            "Yahoo Finance • request time "
+            f'{st.session_state.get("_watchlist_quote_requested_at", "unavailable")} • '
+            '<span class="nova-status-badge nova-status-delayed">DELAYED</span>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.caption(
+            "Yahoo Finance • request started "
+            f'{st.session_state.get("_watchlist_quote_requested_at", "just now")} • '
+            '<span class="nova-status-badge nova-status-delayed">DELAYED</span>',
+            unsafe_allow_html=True,
+        )
+
+
+@st.fragment(run_every="5s")
 def render_naperville_context():
     weather_col, clock_col = st.columns([1.5, 1])
     with clock_col:
         st.markdown(
-            '<div class="nova-small">LIVE LOCAL SYSTEM TIME // YOUR TIMEZONE</div>',
-            unsafe_allow_html=True
+            '<div class="nova-small">LIVE LOCAL SYSTEM TIME // '
+            'SOURCE: BROWSER CLOCK &nbsp; '
+            '<span class="nova-status-badge nova-status-real-time">REAL-TIME</span>'
+            '</div>',
+            unsafe_allow_html=True,
         )
-        components.html(
+        st.html(
             """<div style="font:700 2rem Rajdhani,sans-serif;color:#38BDF8;line-height:1.05"
                          id="nova-clock-time"></div>
                <div style="font:600 .68rem 'IBM Plex Mono',monospace;color:#8A90C2"
@@ -833,89 +1010,300 @@ def render_naperville_context():
                  updateNovaClock();
                  window.setInterval(updateNovaClock, 1000);
                </script>""",
-            height=72,
-            scrolling=False
+            unsafe_allow_javascript=True,
         )
+
     with weather_col:
         location = st.session_state.get("weather_location", "Naperville, Illinois")
-        weather = st.session_state.get("weather_data")
-        if st.session_state.get("weather_loaded_location") != location:
-            weather = None
-        st.markdown(
-            f'<div class="nova-small">LIVE CONDITIONS // {escape(location.upper())}</div>',
-            unsafe_allow_html=True
-        )
-        button_label = "REFRESH LOCAL WEATHER" if weather else "LOAD LOCAL WEATHER"
-        if st.button(button_label, key="load_naperville_weather"):
+        if st.button("REFRESH WEATHER", key="refresh_local_weather"):
+            get_weather_for_location.clear()
+            st.session_state.pop("_weather_retry_at", None)
+            future = st.session_state.get("_weather_future")
+            if future is not None:
+                future.cancel()
+                st.session_state.pop("_weather_future", None)
+
+        future = st.session_state.get("_weather_future")
+        future_location = st.session_state.get("_weather_future_location")
+        if future is not None and future_location != location:
+            future.cancel()
+            st.session_state.pop("_weather_future", None)
+            future = None
+
+        if future is not None and future.done():
             try:
-                get_weather_for_location.clear()
-                with st.spinner("CONNECTING TO WEATHER FEED..."):
-                    weather = get_weather_for_location(location)
-                st.session_state.weather_data = weather
+                weather_result = future.result()
+            except (OSError, RequestException, ValueError, KeyError, TypeError) as error:
+                st.session_state.weather_error = str(error)
+                st.session_state["_weather_retry_at"] = (
+                    datetime.now(timezone.utc) + timedelta(seconds=60)
+                ).isoformat(timespec="seconds")
+            else:
+                st.session_state.weather_data = weather_result
                 st.session_state.weather_loaded_location = location
                 st.session_state.weather_error = ""
-            except Exception as error:
-                st.session_state.weather_error = str(error)
-                st.warning(
-                    f"Weather is temporarily unavailable ({error}). "
-                    "The local clock remains active."
-                )
+                st.session_state.pop("_weather_retry_at", None)
+            st.session_state.pop("_weather_future", None)
+            st.session_state.pop("_weather_future_location", None)
+            future = None
+
         weather = st.session_state.get("weather_data")
         if st.session_state.get("weather_loaded_location") != location:
             weather = None
-        if weather:
-            try:
-                current = weather["current"]
-                st.markdown(
-                    f'<span class="nova-weather-temp">{current["temperature_2m"]:.0f}°F</span>'
-                    f' &nbsp; {describe_weather_code(current["weather_code"])}',
-                    unsafe_allow_html=True
-                )
-                st.caption(
-                    f"Open-Meteo current conditions • feed time {current.get('time', 'unavailable')} "
-                    f"{weather.get('timezone', 'local provider timezone')}"
-                )
-                metrics = st.columns(4)
-                metrics[0].markdown(
-                    f'<div class="nova-small">FEELS LIKE</div>{current["apparent_temperature"]:.0f}°F',
-                    unsafe_allow_html=True
-                )
-                metrics[1].markdown(
-                    f'<div class="nova-small">HUMIDITY</div>{current["relative_humidity_2m"]:.0f}%',
-                    unsafe_allow_html=True
-                )
-                metrics[2].markdown(
-                    f'<div class="nova-small">WIND</div>{current["wind_speed_10m"]:.0f} mph',
-                    unsafe_allow_html=True
-                )
-                forecast = weather["daily"]
-                forecast_text = "  //  ".join(
-                    f'{datetime.fromisoformat(day).strftime("%a")} '
-                    f'{forecast["temperature_2m_min"][index]:.0f}°/'
-                    f'{forecast["temperature_2m_max"][index]:.0f}° '
-                    f'{describe_weather_code(forecast["weather_code"][index])}'
-                    for index, day in enumerate(forecast["time"])
-                )
-                metrics[3].markdown(
-                    f'<div class="nova-small">PRECIP.</div>{current["precipitation"]:.2f} in',
-                    unsafe_allow_html=True
-                )
-                st.markdown(
-                    f'<div class="nova-small">5-DAY OUTLOOK &nbsp; {forecast_text}</div>',
-                    unsafe_allow_html=True
-                )
-            except (ValueError, KeyError) as error:
-                st.warning(
-                    f"Weather response was incomplete ({error}). "
-                    "The local clock remains active."
-                )
-        else:
-            weather_error = st.session_state.get("weather_error")
-            st.caption(
-                f"Weather unavailable: {weather_error}"
-                if weather_error else
-                "Weather loads on request; the local clock is active."
+        fetched_at = weather.get("fetched_at") if weather else None
+        stale = True
+        if fetched_at:
+            stale = (
+                datetime.now(timezone.utc)
+                - datetime.fromisoformat(fetched_at).astimezone(timezone.utc)
+            ).total_seconds() >= 600
+        retry_at = st.session_state.get("_weather_retry_at")
+        retry_allowed = (
+            not retry_at
+            or datetime.now(timezone.utc)
+            >= datetime.fromisoformat(retry_at).astimezone(timezone.utc)
+        )
+        if future is None and (weather is None or stale) and retry_allowed:
+            st.session_state["_weather_request_started_at"] = (
+                datetime.now(timezone.utc).isoformat(timespec="seconds")
             )
+            st.session_state["_weather_future_location"] = location
+            st.session_state["_weather_future"] = submit_live_task(
+                get_weather_for_location,
+                location,
+            )
+            future = st.session_state["_weather_future"]
+
+        st.markdown(
+            f'<div class="nova-small">LOCAL WEATHER // '
+            f'{escape(location.upper())}</div>',
+            unsafe_allow_html=True,
+        )
+        if weather:
+            current = weather["current"]
+            weather_summary = (
+                f'<span class="nova-weather-icon">'
+                f'{weather_icon(current["weather_code"])}</span>'
+                f'<span class="nova-weather-temp">'
+                f'{current["temperature_2m"]:.0f}°F</span>'
+                f' &nbsp; {escape(describe_weather_code(current["weather_code"]))}'
+            )
+            st.markdown(weather_summary, unsafe_allow_html=True)
+            fetched_text = pd.Timestamp(weather["fetched_at"]).to_pydatetime()
+            fetched_label = fetched_text.astimezone().strftime(
+                "%b %d, %I:%M %p %Z"
+            )
+            provider_time = escape(str(current.get("time", "unavailable")))
+            provider_timezone = escape(str(weather.get("timezone", "local time")))
+            st.caption(
+                f'Open-Meteo • CC BY 4.0 • fetched {fetched_label} • '
+                f'provider time {provider_time} {provider_timezone} • '
+                '<span class="nova-status-badge nova-status-delayed">DELAYED</span>',
+                unsafe_allow_html=True,
+            )
+            metrics = st.columns(4)
+            metrics[0].markdown(
+                f'<div class="nova-small">FEELS LIKE</div>'
+                f'{current["apparent_temperature"]:.0f}°F',
+                unsafe_allow_html=True,
+            )
+            metrics[1].markdown(
+                f'<div class="nova-small">HUMIDITY</div>'
+                f'{current["relative_humidity_2m"]:.0f}%',
+                unsafe_allow_html=True,
+            )
+            metrics[2].markdown(
+                f'<div class="nova-small">WIND</div>'
+                f'{current["wind_speed_10m"]:.0f} mph',
+                unsafe_allow_html=True,
+            )
+            metrics[3].markdown(
+                f'<div class="nova-small">PRECIP.</div>'
+                f'{current["precipitation"]:.2f} in',
+                unsafe_allow_html=True,
+            )
+            forecast = weather["daily"]
+            forecast_columns = st.columns(3)
+            for index, day in enumerate(forecast["time"][:3]):
+                with forecast_columns[index]:
+                    st.markdown(
+                        '<div class="nova-weather-day">'
+                        f'<strong>{datetime.fromisoformat(day).strftime("%a")}</strong><br>'
+                        f'{forecast["temperature_2m_min"][index]:.0f}° / '
+                        f'{forecast["temperature_2m_max"][index]:.0f}°<br>'
+                        f'{escape(describe_weather_code(forecast["weather_code"][index]))}'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
+            if st.session_state.get("weather_error"):
+                st.warning(
+                    "Weather refresh failed; showing the last successful "
+                    f"forecast. ({st.session_state.weather_error})"
+                )
+        elif future is not None:
+            st.caption(
+                "Open-Meteo • request started "
+                f'{st.session_state.get("_weather_request_started_at", "just now")} • '
+                '<span class="nova-status-badge nova-status-delayed">DELAYED</span>',
+                unsafe_allow_html=True,
+            )
+        elif st.session_state.get("weather_error"):
+            st.warning(
+                f'Weather unavailable: {st.session_state.weather_error}'
+            )
+            st.caption(
+                "Open-Meteo • last request "
+                f'{st.session_state.get("_weather_request_started_at", "unavailable")} • '
+                '<span class="nova-status-badge nova-status-delayed">DELAYED</span>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.caption(
+                "Open-Meteo • refresh queued • "
+                '<span class="nova-status-badge nova-status-delayed">DELAYED</span>',
+                unsafe_allow_html=True,
+            )
+
+
+@st.fragment(run_every="5s")
+def render_news_panel():
+    category = tile_selector(
+        tuple(NEWS_SOURCES),
+        key="news_category",
+        fragment=True,
+    )
+    future = st.session_state.get("_news_future")
+    future_category = st.session_state.get("_news_future_category")
+    if future is not None and future_category != category:
+        future.cancel()
+        st.session_state.pop("_news_future", None)
+        future = None
+
+    refresh = st.button("REFRESH NEWS", key="refresh_news")
+    if refresh:
+        if future is not None:
+            future.cancel()
+        clear_news_cache()
+        st.session_state.pop("_news_future", None)
+        st.session_state[f"_news_loaded_{category}"] = False
+        st.session_state.pop(f"_news_retry_at_{category}", None)
+        future = None
+
+    if future is not None and future.done():
+        try:
+            stories = future.result()
+        except (RuntimeError, ValueError, RequestException) as error:
+            st.session_state[f"_news_error_{category}"] = str(error)
+            st.session_state[f"_news_stories_{category}"] = []
+            st.session_state[f"_news_retry_at_{category}"] = (
+                datetime.now(timezone.utc) + timedelta(seconds=60)
+            ).isoformat(timespec="seconds")
+        else:
+            st.session_state[f"_news_stories_{category}"] = stories
+            st.session_state[f"_news_error_{category}"] = ""
+            updated_at = last_successful_update(category)
+            if stories and updated_at:
+                setting_key = f"news_last_success_{category.lower()}"
+                updated_text = updated_at.isoformat(timespec="seconds")
+                if get_app_setting(setting_key) != updated_text:
+                    set_app_setting(setting_key, updated_text)
+                st.session_state.pop(f"_news_retry_at_{category}", None)
+            elif not stories:
+                st.session_state[f"_news_retry_at_{category}"] = (
+                    datetime.now(timezone.utc) + timedelta(seconds=60)
+                ).isoformat(timespec="seconds")
+        st.session_state[f"_news_loaded_{category}"] = True
+        st.session_state.pop("_news_future", None)
+        st.session_state.pop("_news_future_category", None)
+        future = None
+
+    if future is None and _retry_is_due(f"_news_retry_at_{category}"):
+        st.session_state["_news_future_category"] = category
+        st.session_state[f"_news_request_started_at_{category}"] = (
+            datetime.now(timezone.utc).isoformat(timespec="seconds")
+        )
+        st.session_state["_news_future"] = submit_live_task(
+            fetch_news,
+            category,
+            15,
+        )
+        future = st.session_state["_news_future"]
+
+    stories = st.session_state.get(f"_news_stories_{category}", [])
+    updated_at = last_successful_update(category)
+    setting_key = f"news_last_success_{category.lower()}"
+    updated_text = (
+        updated_at.isoformat(timespec="seconds")
+        if updated_at else get_app_setting(setting_key)
+    )
+    loaded = st.session_state.get(f"_news_loaded_{category}", False)
+    if not stories and not loaded:
+        sources = ", ".join(
+            source["source"] for source in NEWS_SOURCES[category]
+        )
+        request_started = st.session_state.get(
+            f"_news_request_started_at_{category}",
+            "just now",
+        )
+        st.caption(
+            f"{sources} • request started "
+            f"{request_started} • "
+            '<span class="nova-status-badge nova-status-delayed">DELAYED</span>',
+            unsafe_allow_html=True,
+        )
+        return
+    if not stories:
+        last_success = (
+            pd.Timestamp(updated_text).to_pydatetime().astimezone().strftime(
+                "%b %d, %I:%M %p %Z"
+            )
+            if updated_text else "not available yet"
+        )
+        error = (
+            st.session_state.get(f"_news_error_{category}")
+            or last_news_error(category)
+        )
+        details = f" {escape(error)}" if error else ""
+        sources = escape(", ".join(
+            source["source"] for source in NEWS_SOURCES[category]
+        ))
+        st.markdown(
+            '<div class="nova-news-unavailable"><strong>News unavailable</strong>'
+            f'<br>{escape(category)} headlines could not be loaded.{details}'
+            f'<br><span>{sources} • Last successful update: '
+            f'{escape(last_success)}</span> '
+            '<span class="nova-status-badge nova-status-delayed">DELAYED</span></div>',
+            unsafe_allow_html=True,
+        )
+        return
+
+    news_columns = st.columns(3)
+    for index, story in enumerate(stories):
+        title = escape(story["title"])
+        source = escape(story["source"])
+        link = escape(story["link"], quote=True)
+        age = escape(relative_time(story["published"]))
+        with news_columns[index % len(news_columns)]:
+            st.markdown(
+                f'<a class="nova-news-card" href="{link}" target="_blank" '
+                f'rel="noopener noreferrer">{title}'
+                f'<span class="nova-news-meta">{source} &nbsp; / &nbsp; '
+                f'{age}</span></a>',
+                unsafe_allow_html=True,
+            )
+
+    last_updated = (
+        pd.Timestamp(updated_text).to_pydatetime().astimezone().strftime(
+            "%b %d, %I:%M %p %Z"
+        )
+        if updated_text else "time unavailable"
+    )
+    st.caption(
+        f"RSS sources: {', '.join(source['source'] for source in NEWS_SOURCES[category])} "
+        f"• Last updated: {last_updated} • "
+        '<span class="nova-status-badge nova-status-delayed">DELAYED</span>',
+        unsafe_allow_html=True,
+    )
 
 
 # -----------------------------------------
@@ -1050,53 +1438,18 @@ if page == "Command Center":
     render_naperville_context()
 
     st.subheader("Market Pulse / Major Indices")
-    if st.button("REFRESH MARKET INDEX DATA", key="refresh_market_indices"):
-        get_market_indices.clear()
-    try:
-        market_snapshot = get_market_indices()
-    except Exception as error:
-        market_snapshot = {}
-        st.warning(f"Market index data is unavailable: {error}")
-    if market_snapshot:
-        index_columns = st.columns(4)
-        for column, (label, quote) in zip(index_columns, market_snapshot.items()):
-            column.metric(
-                label,
-                f'{quote["price"]:,.2f}',
-                (
-                    f'{quote["change_pct"]:+.2f}%'
-                    if quote["change_pct"] is not None else None
-                ),
-            )
-        latest_index_time = max(
-            quote["as_of"] for quote in market_snapshot.values()
-        )
-        st.caption(
-            f'{next(iter(market_snapshot.values()))["source"]} • '
-            f"last daily index data: {latest_index_time} • "
-            "HISTORICAL / values may be delayed and are not an intraday feed."
-        )
-    else:
-        st.info("Market index data has not been returned by the provider.")
-
-    schedule_status, schedule_time = get_us_market_schedule_status()
-    st.markdown(
-        f'<div class="nova-hud-strip">US EQUITY SCHEDULE / {schedule_status} '
-        f'&nbsp; / &nbsp; {schedule_time.strftime("%I:%M %p %Z")}</div>',
-        unsafe_allow_html=True,
-    )
-    st.caption(
-        "Schedule estimate uses weekday US market hours; exchange holidays and special sessions may differ."
-    )
+    render_market_pulse()
+    render_market_schedule()
+    st.subheader("Watchlist / Portfolio Quote Tape")
+    render_watchlist_ticker()
 
     st.markdown("### SYSTEM STATUS")
 
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3 = st.columns(3)
 
     col1.metric("Research Modules", str(len(pages)))
     col2.metric("Portfolio Assets", len(st.session_state.portfolio))
     col3.metric("Radar Assets", len(st.session_state.radar))
-    col4.metric("Market Data Link", "AVAILABLE" if market_snapshot else "UNAVAILABLE")
 
     portfolio_symbols = ", ".join(
         escape(symbol) for symbol in st.session_state.portfolio
@@ -2041,13 +2394,16 @@ elif page == "Portfolio Analytics":
                     axis=1,
                 )
                 a, b, c, d = st.columns(4)
-                a.metric(
-                    (
-                        "Partial Portfolio Value"
-                        if data_errors else "Estimated Portfolio Value"
-                    ),
-                    f"${analytics.total_value:,.2f}"
-                )
+                with a:
+                    count_up_metric(
+                        (
+                            "Partial Portfolio Value"
+                            if data_errors else "Estimated Portfolio Value"
+                        ),
+                        analytics.total_value,
+                        prefix="$",
+                        reduce_motion=reduce_motion_enabled,
+                    )
                 b.metric(
                     (
                         "Today's P&L"
@@ -2627,11 +2983,13 @@ elif page == "System Information":
     st.write(
         "- **Market data:** Yahoo Finance via yfinance; no API key configured; "
         "quotes may be delayed or unavailable.\n"
-        "- **Weather:** Open-Meteo geocoding and forecast APIs; no API key required.\n"
+        "- **Weather:** Open-Meteo free API is for non-commercial use, subject "
+        "to rate limits and CC BY 4.0 attribution.\n"
         "- **Voice:** browser speech recognition; requires supported browser and microphone permission.\n"
         f"- **Private local database:** `{escape(os.environ.get('NOVA_DATA_PATH', '~/.nova/nova.sqlite3'))}` "
         "(contains portfolio, watchlist, settings, and backtest history)."
     )
+    st.markdown("[Open-Meteo current terms](https://open-meteo.com/en/terms)")
     st.caption(
         f"Persistent holdings: {len(load_persisted_holdings())} • "
         f"Radar assets: {len(get_watchlist())}"
