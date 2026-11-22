@@ -20,8 +20,9 @@
 - Command Center live panels use Streamlit fragments and an in-process bounded
   worker pool; quote and weather provenance is labeled as delayed or
   historical rather than real-time.
-- `modules/backtesting.py` validates input prices, shifts close-based signals to
-  the next session, and simulates separately charged commission and slippage.
+- `modules/backtesting.py` validates adjusted OHLC input, reports data-quality
+  warnings, shifts close-based signals to the next session's open, and models
+  cash, shares, per-order commission, and basis-point slippage.
 - `modules/storage.py` persists backtest parameters, metric summaries, provider,
   dates, and engine version alongside other local app data.
 - Other `modules/` files contain portfolio analytics, screening, strategy
@@ -46,14 +47,24 @@ Provider errors are retried and then raised as `MarketDataUnavailable` if no
 eligible provider succeeds. A successful fallback records primary-provider
 errors in metadata and the application logger.
 
-## Backtest caveats
+## Backtest mechanics and caveats
 
-- The current lab contains SMA and EMA crossovers, not the full requested
-  strategy plug-in catalog or no-code builder.
-- When OHLC history is available, a signal formed at a close is applied at the
-  next session's open. Open-to-close and held-position overnight returns are
-  modeled separately. A close-only input retains the legacy close-to-close
-  simulation.
+- The lab contains long/cash SMA and EMA crossovers, not a full strategy
+  plug-in catalog or no-code builder. Strategy Lab also routes SMA and RSI
+  signals through the same accounting engine.
+- The app requests Yahoo Finance `auto_adjust=True` OHLC data. A signal formed
+  at a close is executed at the next session's open; close-only input is
+  rejected. Historical sessions with gaps, extreme moves, stale prices, or
+  unspecified adjustment metadata are surfaced as warnings.
+- The account ledger tracks cash, whole or fractional shares, fixed commission
+  per order, and adverse slippage in basis points. Equity is cash plus the
+  marked value of shares. The buy-and-hold benchmark uses the same dates,
+  adjusted prices, and cost assumptions.
+- Warm-up signals are exported as `-1` (unavailable), `0` (cash), or `1`
+  (long); financial result columns remain finite and fully populated.
+- Sharpe and Sortino assume a zero risk-free/minimum acceptable return. Win rate
+  and profit factor use completed round trips; open positions are excluded from
+  those trade statistics. Undefined metrics are shown as unavailable.
 - The engine assumes fully invested long/cash exposure. Shorting, multi-asset
   rebalancing, stops, take-profit rules, and point-in-time fundamentals are not
   implemented.
@@ -67,8 +78,8 @@ errors in metadata and the application logger.
 - Yahoo Finance access is unofficial and may change or fail.
 - Historical portfolio analytics apply current holdings to available history;
   they do not represent actual account performance.
-- The current backtester has limited strategies and cost assumptions; it is not
-  the reproducible, point-in-time research engine in the roadmap.
+- Free historical backtests are not point-in-time research and remain subject
+  to provider errors and survivorship bias.
 - NOVA does not connect to a brokerage or place orders.
 - Historical results do not guarantee future performance.
 

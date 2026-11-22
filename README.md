@@ -17,9 +17,12 @@ equity/assets) with technical filters. Screening configurations persist in the
 private local database. Provider fields may be missing or delayed; active filters
 exclude rows whose required values are unavailable.
 
-The backtesting lab compares a configurable long/cash moving-average rule with
-buy-and-hold using historical data and estimated transaction costs; it does not
-place trades.
+The backtesting lab simulates long/cash moving-average rules on split- and
+dividend-adjusted OHLC history. Close-of-day signals execute at the next
+session's open with configurable per-order commission, slippage, and share
+precision. Cash and position value are accounted for separately; the page shows
+the benchmark period, data-quality warnings, formulas, and research caveats.
+It does not place trades.
 
 Market downloads go through one shared provider engine: Yahoo Finance is the
 primary provider, with Stooq as a limited free fallback for single-symbol,

@@ -124,6 +124,10 @@ def get_stock_data(ticker, period="5y"):
     if data.empty or "Close" not in data.columns:
         return pd.DataFrame()
 
+    data.attrs["price_adjustment"] = (
+        f'{data.attrs.get("source", "Configured provider")} auto_adjust=True; '
+        "OHLC adjusted for splits and dividends"
+    )
     data["Returns"] = data["Close"].pct_change()
     data["SMA20"] = data["Close"].rolling(20).mean()
     data["SMA50"] = data["Close"].rolling(50).mean()
@@ -2698,21 +2702,26 @@ elif page == "Backtesting Lab":
             value=default_end,
             key="backtest_end_date",
         )
-        cost_bps = st.number_input(
-            "Estimated commission per position change (basis points)",
+        commission_per_trade = st.number_input(
+            "Commission per filled order ($)",
             min_value=0.0,
-            max_value=500.0,
-            value=10.0,
-            step=1.0,
-            key="backtest_cost_bps"
+            max_value=1_000.0,
+            value=1.0,
+            step=0.25,
+            key="backtest_commission",
         )
         slippage_bps = st.number_input(
-            "Estimated slippage per position change (basis points)",
+            "Estimated slippage (basis points per side)",
             min_value=0.0,
-            max_value=500.0,
-            value=0.0,
+            max_value=999.0,
+            value=5.0,
             step=1.0,
             key="backtest_slippage_bps",
+        )
+        fractional_shares = st.checkbox(
+            "Allow fractional shares",
+            value=True,
+            key="backtest_fractional_shares",
         )
         run_backtest = st.button(
             "RUN BACKTEST", type="primary", key="run_backtest"
@@ -2730,20 +2739,15 @@ elif page == "Backtesting Lab":
             try:
                 with st.spinner(f"LOADING {ticker} HISTORICAL DATA..."):
                     history = get_stock_data(ticker, period)
-                history = history.loc[
-                    (history.index.date >= start_date)
-                    & (history.index.date <= end_date)
-                ]
-                if history.empty or len(history) < slow:
-                    st.error(
-                        f"Not enough historical data in the selected date range "
-                        f"to calculate a {slow}-day average for {ticker}."
-                    )
+                if history.empty:
+                    st.error(f"No adjusted OHLC history was returned for {ticker}.")
                 else:
+                    history = history.loc[history.index.date <= end_date]
                     engine = VeyroBacktester(
                         initial_capital=capital,
-                        transaction_cost=cost_bps / 10_000,
-                        slippage_cost=slippage_bps / 10_000,
+                        commission_per_trade=commission_per_trade,
+                        slippage_bps=slippage_bps,
+                        fractional_shares=fractional_shares,
                     )
                     primary_method = "EMA" if strategy.startswith("EMA") else "SMA"
                     results = engine.moving_average_strategy(
@@ -2751,6 +2755,8 @@ elif page == "Backtesting Lab":
                         fast=int(fast),
                         slow=int(slow),
                         method=primary_method,
+                        start_date=start_date,
+                        end_date=end_date,
                     )
                     metrics = engine.calculate_metrics(results)
                     comparison = {}
@@ -2761,6 +2767,8 @@ elif page == "Backtesting Lab":
                                 fast=int(fast),
                                 slow=int(slow),
                                 method=method,
+                                start_date=start_date,
+                                end_date=end_date,
                             )
                             comparison[method] = {
                                 "results": comparison_results,
@@ -2774,8 +2782,10 @@ elif page == "Backtesting Lab":
                         "slow": int(slow),
                         "method": primary_method,
                         "initial_capital": float(capital),
-                        "commission_bps": float(cost_bps),
+                        "commission_per_trade": float(commission_per_trade),
                         "slippage_bps": float(slippage_bps),
+                        "fractional_shares": fractional_shares,
+                        "price_adjustment": results.attrs["price_adjustment"],
                     }
                     try:
                         run_id = save_backtest_run(
@@ -2783,8 +2793,8 @@ elif page == "Backtesting Lab":
                             provider=str(
                                 history.attrs.get("source", "Unknown provider")
                             ),
-                            data_start=pd.Timestamp(history.index[0]).date().isoformat(),
-                            data_end=pd.Timestamp(history.index[-1]).date().isoformat(),
+                            data_start=results.index[0].date().isoformat(),
+                            data_end=results.index[-1].date().isoformat(),
                             parameters=parameters,
                             metrics=metrics,
                             engine_version=BACKTEST_ENGINE_VERSION,
@@ -2805,17 +2815,28 @@ elif page == "Backtesting Lab":
                         "metrics": metrics,
                         "comparison": comparison,
                         "provider": history.attrs.get("source", "Unknown provider"),
-                        "data_start": pd.Timestamp(history.index[0]).date(),
-                        "data_end": pd.Timestamp(history.index[-1]).date(),
+                        "data_as_of": history.attrs.get("data_as_of"),
+                        "adjustment": results.attrs["price_adjustment"],
+                        "quality_warnings": results.attrs["quality_warnings"],
+                        "data_start": results.index[0].date(),
+                        "data_end": results.index[-1].date(),
                         "run_id": run_id,
                         "parameters": parameters,
                     }
-            except Exception as error:
+            except (
+                MarketDataUnavailable,
+                OSError,
+                sqlite3.Error,
+                TypeError,
+                ValueError,
+            ) as error:
                 st.error(f"Backtest could not run: {error}")
 
     backtest_result = st.session_state.get("backtest_result")
     if backtest_result:
         metrics = backtest_result["metrics"]
+        def format_metric(value, suffix=""):
+            return "N/A" if value is None else f"{value:.2f}{suffix}"
         st.markdown(
             f'<div class="nova-hud-strip">RESULTS / {escape(backtest_result["ticker"])}'
             f' / {backtest_result["method"]} {backtest_result["fast"]}:{backtest_result["slow"]}'
@@ -2823,38 +2844,100 @@ elif page == "Backtesting Lab":
             unsafe_allow_html=True
         )
         metric_columns = st.columns(4)
-        metric_columns[0].metric("Strategy Return", f'{metrics["Total Return (%)"]:.2f}%')
-        metric_columns[1].metric("Buy & Hold", f'{metrics["Benchmark Return (%)"]:.2f}%')
-        metric_columns[2].metric("Max Drawdown", f'{metrics["Maximum Drawdown (%)"]:.2f}%')
-        metric_columns[3].metric("Ending Capital", f'${metrics["Ending Capital ($)"]:,.2f}')
+        metric_columns[0].metric(
+            "Strategy Return", format_metric(metrics["Total Return (%)"], "%")
+        )
+        metric_columns[1].metric(
+            "Buy & Hold", format_metric(metrics["Benchmark Return (%)"], "%")
+        )
+        metric_columns[2].metric(
+            "Max Drawdown",
+            format_metric(metrics["Maximum Drawdown (%)"], "%"),
+        )
+        metric_columns[3].metric(
+            "Ending Capital", f'${metrics["Ending Capital ($)"]:,.2f}'
+        )
         more_metrics = st.columns(4)
-        more_metrics[0].metric("Annualized Return", f'{metrics["Annualized Return (%)"]:.2f}%')
-        more_metrics[1].metric("Sharpe Ratio", f'{metrics["Sharpe Ratio"]:.2f}')
-        more_metrics[2].metric("Annualized Volatility", f'{metrics["Annualized Volatility (%)"]:.2f}%')
-        more_metrics[3].metric("Sortino Ratio", f'{metrics["Sortino Ratio"]:.2f}')
+        more_metrics[0].metric(
+            "CAGR", format_metric(metrics["CAGR (%)"], "%")
+        )
+        more_metrics[1].metric(
+            "Sharpe Ratio", format_metric(metrics["Sharpe Ratio"])
+        )
+        more_metrics[2].metric(
+            "Annualized Volatility",
+            format_metric(metrics["Annualized Volatility (%)"], "%"),
+        )
+        more_metrics[3].metric(
+            "Sortino Ratio", format_metric(metrics["Sortino Ratio"])
+        )
         risk_metrics = st.columns(4)
         risk_metrics[0].metric(
             "Max Drawdown Duration",
             f'{metrics["Maximum Drawdown Duration (sessions)"]} sessions',
         )
         risk_metrics[1].metric(
-            "Profit Factor",
-            (
-                f'{metrics["Profit Factor"]:.2f}'
-                if np.isfinite(metrics["Profit Factor"]) else "N/A"
-            ),
+            "Win Rate", format_metric(metrics["Win Rate (%)"], "%")
         )
-        risk_metrics[2].metric("Exposure", f'{metrics["Exposure (%)"]:.1f}%')
-        risk_metrics[3].metric("Position Changes", metrics["Position Changes"])
+        risk_metrics[2].metric("Profit Factor", format_metric(metrics["Profit Factor"]))
+        risk_metrics[3].metric("Exposure", format_metric(metrics["Exposure (%)"], "%"))
+        trade_metrics = st.columns(4)
+        trade_metrics[0].metric(
+            "Closed Trades", metrics["Number of Trades"]
+        )
+        trade_metrics[1].metric(
+            "Filled Orders", metrics["Position Changes"]
+        )
 
         results = backtest_result["results"]
         st.caption(
-            f'Provider: {backtest_result["provider"]} • HISTORICAL • '
+            f'Provider: {escape(str(backtest_result["provider"]))} • HISTORICAL • '
             f'Data dates: {backtest_result["data_start"]} to '
             f'{backtest_result["data_end"]} • '
+            f'Data as of: {backtest_result["data_as_of"] or "unavailable"} • '
             f'Run record: {backtest_result["run_id"] or "not saved"} • '
             f'Engine version: {BACKTEST_ENGINE_VERSION}.'
         )
+        parameters = backtest_result["parameters"]
+        st.caption(
+            f'Adjustment: {escape(str(backtest_result["adjustment"]))} • '
+            f'Starting capital: ${parameters["initial_capital"]:,.2f} • '
+            f'Commission: ${parameters["commission_per_trade"]:,.2f} per filled order • '
+            f'Slippage: {parameters["slippage_bps"]:,.2f} bps per side • '
+            f'{"Fractional" if parameters["fractional_shares"] else "Whole"} shares • '
+            f'Parameters: {parameters["method"]} {parameters["fast"]}:'
+            f'{parameters["slow"]}.'
+        )
+        for warning in backtest_result["quality_warnings"]:
+            st.warning(f"Data quality: {warning}")
+        with st.expander("About these numbers"):
+            st.markdown(
+                "- **Total return:** `(ending equity / starting capital - 1) × 100`.\n"
+                "- **CAGR:** `(ending equity / starting capital) ** "
+                "(365.25 / calendar days) - 1`.\n"
+                "- **Volatility:** sample standard deviation of daily returns "
+                "`× sqrt(252)`.\n"
+                "- **Sharpe:** mean daily return / sample standard deviation "
+                "`× sqrt(252)`; risk-free rate is assumed to be zero.\n"
+                "- **Sortino:** mean daily return / root-mean-square negative "
+                "daily return `× sqrt(252)`.\n"
+                "- **Maximum drawdown:** minimum of `(equity / running peak - 1)`, "
+                "where the initial-capital value is the first peak; "
+                "duration counts consecutive sessions below a prior peak.\n"
+                "- **Win rate:** profitable closed round trips / closed round trips.\n"
+                "- **Profit factor:** gross realized gains / absolute gross realized "
+                "losses; unavailable when there are no losing closed trades.\n"
+                "- **Exposure:** sessions holding shares / sessions in the test.\n"
+                "- **Number of trades:** completed entry/exit round trips; filled "
+                "orders are shown separately.\n"
+                "- **Benchmark return:** `(ending benchmark equity / starting "
+                "capital - 1) × 100`.\n"
+                "- **Buy-and-hold:** benchmark shares are purchased at the first "
+                "session open over the same adjusted-price period, with the same "
+                "commission and slippage model.\n"
+                "- In exported rows, `Signal = -1` means indicator warm-up "
+                "is incomplete; `0` means cash and `1` means long."
+            )
         equity_chart = go.Figure()
         equity_chart.add_trace(go.Scatter(
             x=results.index,
@@ -2890,7 +2973,11 @@ elif page == "Backtesting Lab":
             yaxis=dict(title="ACCOUNT VALUE (USD)", tickprefix="$", gridcolor="rgba(61,123,255,.09)")
         )
         st.plotly_chart(equity_chart, use_container_width=True)
-        drawdown = results["Strategy_Equity"] / results["Strategy_Equity"].cummax() - 1
+        drawdown = (
+            results["Strategy_Equity"]
+            / results["Strategy_Equity"].cummax().clip(lower=parameters["initial_capital"])
+            - 1
+        )
         drawdown_chart = go.Figure(go.Scatter(
             x=drawdown.index,
             y=drawdown * 100,
@@ -2909,24 +2996,20 @@ elif page == "Backtesting Lab":
         )
         st.plotly_chart(drawdown_chart, use_container_width=True)
         trade_log = results.loc[results["Turnover"] > 0].copy()
-        st.subheader("Position Change Log")
+        st.subheader("Next-Open Order Log")
         st.dataframe(
             trade_log[
                 [
-                    "Signal",
-                    "Position",
-                    "Turnover",
+                    "Target_Position",
+                    "Order_Side",
+                    "Shares_Traded",
                     "Open",
-                    "Close",
-                    "Strategy_Return",
-                ]
-                if "Open" in trade_log
-                else [
-                    "Signal",
-                    "Position",
-                    "Turnover",
-                    "Close",
-                    "Strategy_Return",
+                    "Execution_Price",
+                    "Commission",
+                    "Slippage_Cost",
+                    "Realized_PnL",
+                    "Cash",
+                    "Strategy_Equity",
                 ]
             ],
             hide_index=False,
@@ -2946,11 +3029,10 @@ elif page == "Backtesting Lab":
             ]
             st.dataframe(pd.DataFrame(comparison_rows), hide_index=True, use_container_width=True)
         st.warning(
-            "Historical results do not guarantee future performance. This "
-            "historical simulation has survivorship bias, provider-data risks, "
-            "and no point-in-time fundamentals. Close-based signals trade at the "
-            "next session's open when opening prices are available; commission "
-            "and slippage are estimates. No orders are placed."
+            "Free historical data can contain errors, delisted companies are "
+            "usually missing (survivorship bias), and past results do not "
+            "guarantee future performance. Commission and slippage are estimates; "
+            "no orders are placed."
         )
         saved_runs = get_backtest_runs(limit=10)
         if saved_runs:

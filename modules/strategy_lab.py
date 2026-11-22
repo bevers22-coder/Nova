@@ -1,176 +1,162 @@
-import pandas as pd
+from typing import Any
+
 import numpy as np
+import pandas as pd
+
+from modules.backtesting import VeyroBacktester
 
 
 class VeyroStrategyLab:
+    def __init__(
+        self,
+        initial_capital: float = 10_000.0,
+        commission_per_trade: float = 1.0,
+        slippage_bps: float = 5.0,
+        fractional_shares: bool = True,
+    ) -> None:
+        self.backtester = VeyroBacktester(
+            initial_capital=initial_capital,
+            commission_per_trade=commission_per_trade,
+            slippage_bps=slippage_bps,
+            fractional_shares=fractional_shares,
+        )
+        self.results: dict[str, pd.DataFrame] = {}
 
-    def __init__(self, initial_capital=10000, transaction_cost=0.001):
-        self.initial_capital = initial_capital
-        self.transaction_cost = transaction_cost
-        self.results = {}
-
-    def calculate_rsi(self, prices, period=14):
+    @staticmethod
+    def calculate_rsi(prices: pd.Series, period: int = 14) -> pd.Series:
+        if period < 1:
+            raise ValueError("RSI period must be greater than zero.")
         delta = prices.diff()
-
         gains = delta.clip(lower=0)
         losses = -delta.clip(upper=0)
-
-        avg_gain = gains.ewm(
-            alpha=1/period, min_periods=period, adjust=False
+        average_gain = gains.ewm(
+            alpha=1 / period,
+            min_periods=period,
+            adjust=False,
         ).mean()
-
-        avg_loss = losses.ewm(
-            alpha=1/period, min_periods=period, adjust=False
+        average_loss = losses.ewm(
+            alpha=1 / period,
+            min_periods=period,
+            adjust=False,
         ).mean()
+        relative_strength = average_gain / average_loss.replace(0, np.nan)
+        rsi = 100 - 100 / (1 + relative_strength)
+        rsi = rsi.mask((average_loss == 0) & (average_gain > 0), 100)
+        return rsi.mask((average_loss == 0) & (average_gain == 0), 50)
 
-        rs = avg_gain / avg_loss.replace(0, np.nan)
-        return 100 - (100 / (1 + rs))
+    def run_strategy(
+        self,
+        prices: pd.DataFrame,
+        strategy: str,
+    ) -> pd.DataFrame:
+        if not isinstance(prices, pd.DataFrame):
+            raise ValueError(
+                "Strategy Lab requires adjusted Open and Close prices for "
+                "next-session-open execution."
+            )
+        if not {"Open", "Close"}.issubset(prices.columns):
+            raise ValueError(
+                "Strategy Lab requires adjusted Open and Close prices for "
+                "next-session-open execution."
+            )
+        close = pd.to_numeric(prices["Close"], errors="coerce")
+        signals = pd.Series(-1, index=prices.index, dtype="int8")
 
-    def run_strategy(self, prices, strategy):
-        df = pd.DataFrame({"Close": prices}).dropna().copy()
-
-        if strategy == "SMA 20/50":
-            fast = df["Close"].rolling(20).mean()
-            slow = df["Close"].rolling(50).mean()
-            signal = (fast > slow).astype(int)
-
-        elif strategy == "SMA 50/200":
-            fast = df["Close"].rolling(50).mean()
-            slow = df["Close"].rolling(200).mean()
-            signal = (fast > slow).astype(int)
-
+        if strategy in {"SMA 20/50", "SMA 50/200"}:
+            fast, slow = (
+                (20, 50) if strategy == "SMA 20/50" else (50, 200)
+            )
+            fast_average = close.rolling(fast, min_periods=fast).mean()
+            slow_average = close.rolling(slow, min_periods=slow).mean()
+            valid = fast_average.notna() & slow_average.notna()
+            signals.loc[valid] = (
+                fast_average.loc[valid] > slow_average.loc[valid]
+            ).astype("int8")
         elif strategy == "RSI 14":
-            rsi = self.calculate_rsi(df["Close"], 14)
-            signal_values = []
+            rsi = self.calculate_rsi(close, 14)
             position = 0
-
-            for value in rsi:
+            for timestamp, value in rsi.items():
                 if pd.isna(value):
-                    position = 0
-                elif value < 30:
+                    continue
+                if value < 30:
                     position = 1
                 elif value > 70:
                     position = 0
-
-                signal_values.append(position)
-
-            signal = pd.Series(signal_values, index=df.index)
-
+                signals.loc[timestamp] = position
         else:
             raise ValueError("Unknown strategy")
 
-        df["Position"] = signal.shift(1).fillna(0)
-        df["Market_Return"] = df["Close"].pct_change().fillna(0)
+        result = self.backtester.run_signals(prices, signals)
+        self.results[strategy] = result
+        return result
 
-        df["Turnover"] = (
-            df["Position"].diff().abs()
-        ).fillna(df["Position"].abs())
+    def calculate_metrics(self, df: pd.DataFrame) -> dict[str, Any]:
+        return self.backtester.calculate_metrics(df)
 
-        df["Strategy_Return"] = (
-            df["Position"] * df["Market_Return"]
-            - df["Turnover"] * self.transaction_cost
-        )
-
-        df["Strategy_Equity"] = (
-            self.initial_capital *
-            (1 + df["Strategy_Return"]).cumprod()
-        )
-
-        df["Benchmark_Equity"] = (
-            self.initial_capital *
-            (1 + df["Market_Return"]).cumprod()
-        )
-
-        return df
-
-    def calculate_metrics(self, df):
-        returns = df["Strategy_Return"]
-        equity = df["Strategy_Equity"]
-
-        years = len(df) / 252
-
-        total_return = (
-            equity.iloc[-1] / self.initial_capital - 1
-        ) * 100
-
-        annualized_return = (
-            ((equity.iloc[-1] / self.initial_capital)
-             ** (1 / years) - 1) * 100
-            if years > 0 and equity.iloc[-1] > 0 else np.nan
-        )
-
-        volatility = returns.std() * np.sqrt(252) * 100
-
-        sharpe = (
-            returns.mean() / returns.std() * np.sqrt(252)
-            if returns.std() > 0 else np.nan
-        )
-
-        drawdown = equity / equity.cummax() - 1
-
-        benchmark_return = (
-            df["Benchmark_Equity"].iloc[-1]
-            / self.initial_capital - 1
-        ) * 100
-
-        return {
-            "Total Return (%)": round(total_return, 2),
-            "Annualized Return (%)": round(annualized_return, 2),
-            "Benchmark Return (%)": round(benchmark_return, 2),
-            "Sharpe Ratio": round(sharpe, 2),
-            "Volatility (%)": round(volatility, 2),
-            "Maximum Drawdown (%)": round(drawdown.min() * 100, 2),
-            "Position Changes": int(df["Turnover"].sum()),
-            "Ending Capital ($)": round(equity.iloc[-1], 2)
-        }
-
-    def research_stock(self, ticker, prices):
+    def research_stock(
+        self,
+        ticker: str,
+        prices: pd.DataFrame,
+    ) -> list[dict[str, Any]]:
         strategies = ["SMA 20/50", "SMA 50/200", "RSI 14"]
-        stock_results = []
-
+        rows = []
         for strategy in strategies:
-            tested = self.run_strategy(prices, strategy)
-            metrics = self.calculate_metrics(tested)
-
-            stock_results.append({
+            result = self.run_strategy(prices, strategy)
+            rows.append({
                 "Ticker": ticker,
                 "Strategy": strategy,
-                **metrics
+                **self.calculate_metrics(result),
             })
 
-        buy_hold = pd.DataFrame({"Close": prices}).dropna().copy()
-        buy_hold_return = buy_hold["Close"].pct_change().fillna(0)
-
-        buy_hold_equity = (
-            self.initial_capital * (1 + buy_hold_return).cumprod()
+        baseline = self.run_strategy(prices, "SMA 20/50")
+        benchmark = baseline["Benchmark_Equity"]
+        benchmark_returns = benchmark.pct_change().fillna(0.0)
+        years = (
+            (prices.index[-1] - prices.index[0]).total_seconds()
+            / (365.25 * 86_400)
+            if len(prices) > 1 else 0
         )
-
-        stock_results.append({
+        ending_value = float(benchmark.iloc[-1])
+        total_return = (
+            ending_value / self.backtester.initial_capital - 1
+        ) * 100
+        cagr = (
+            ((ending_value / self.backtester.initial_capital) ** (1 / years) - 1)
+            * 100
+            if years > 0 else None
+        )
+        volatility = (
+            float(benchmark_returns.std(ddof=1) * np.sqrt(252) * 100)
+            if len(benchmark_returns) > 1 else 0.0
+        )
+        drawdown = (
+            benchmark
+            / benchmark.cummax().clip(lower=self.backtester.initial_capital)
+            - 1
+        )
+        rows.append({
             "Ticker": ticker,
             "Strategy": "Buy & Hold",
-            "Total Return (%)": round(
-                (buy_hold_equity.iloc[-1] /
-                 self.initial_capital - 1) * 100, 2
-            ),
-            "Annualized Return (%)": np.nan,
-            "Benchmark Return (%)": round(
-                (buy_hold_equity.iloc[-1] /
-                 self.initial_capital - 1) * 100, 2
-            ),
-            "Sharpe Ratio": np.nan,
-            "Volatility (%)": np.nan,
-            "Maximum Drawdown (%)": round(
-                (buy_hold_equity / buy_hold_equity.cummax() - 1)
-                .min() * 100, 2
-            ),
-            "Position Changes": 0,
-            "Ending Capital ($)": round(
-                buy_hold_equity.iloc[-1], 2
-            )
+            "Total Return (%)": total_return,
+            "CAGR (%)": cagr,
+            "Annualized Return (%)": cagr,
+            "Benchmark Return (%)": total_return,
+            "Sharpe Ratio": None,
+            "Sortino Ratio": None,
+            "Calmar Ratio": None,
+            "Annualized Volatility (%)": volatility,
+            "Maximum Drawdown (%)": float(drawdown.min() * 100),
+            "Maximum Drawdown Duration (sessions)": None,
+            "Win Rate (%)": None,
+            "Profit Factor": None,
+            "Exposure (%)": 100.0,
+            "Number of Trades": 0,
+            "Position Changes": 1,
+            "Alpha (%)": None,
+            "Beta": None,
+            "Ending Capital ($)": ending_value,
         })
-
-        return stock_results
+        return rows
 
 
 strategy_lab = VeyroStrategyLab()
-

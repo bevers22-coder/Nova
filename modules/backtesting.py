@@ -1,212 +1,507 @@
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+import math
+from typing import Any
+
 import numpy as np
 import pandas as pd
 
 
-BACKTEST_ENGINE_VERSION = "2"
+BACKTEST_ENGINE_VERSION = "3"
 
 
 class VeyroBacktester:
-
     def __init__(
-        self, initial_capital=10000, transaction_cost=0.001, slippage_cost=0.0
-    ):
+        self,
+        initial_capital: float = 10_000.0,
+        commission_per_trade: float = 1.0,
+        slippage_bps: float = 5.0,
+        fractional_shares: bool = True,
+        stale_after_days: int = 7,
+    ) -> None:
+        values = (initial_capital, commission_per_trade, slippage_bps)
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("Backtest capital and costs must be finite.")
         if initial_capital <= 0:
             raise ValueError("Initial capital must be greater than zero.")
-        if not 0 <= transaction_cost < 1:
-            raise ValueError("Transaction cost must be between 0 and 1.")
-        if not 0 <= slippage_cost < 1:
-            raise ValueError("Slippage cost must be between 0 and 1.")
-        if transaction_cost + slippage_cost >= 1:
-            raise ValueError("Combined transaction and slippage cost must be below 1.")
-        self.initial_capital = initial_capital
-        self.transaction_cost = transaction_cost
-        self.slippage_cost = slippage_cost
+        if commission_per_trade < 0:
+            raise ValueError("Commission per trade cannot be negative.")
+        if not 0 <= slippage_bps < 10_000:
+            raise ValueError("Slippage must be between 0 and 10,000 basis points.")
+        if stale_after_days < 0:
+            raise ValueError("The stale-data threshold cannot be negative.")
+        self.initial_capital = float(initial_capital)
+        self.commission_per_trade = float(commission_per_trade)
+        self.slippage_bps = float(slippage_bps)
+        self.fractional_shares = bool(fractional_shares)
+        self.stale_after_days = stale_after_days
 
-    def moving_average_strategy(self, data, fast=20, slow=50, method="SMA"):
-
-        if fast < 1 or slow <= fast:
-            raise ValueError("Moving-average windows must satisfy 1 <= fast < slow.")
-        if method.upper() not in {"SMA", "EMA"}:
-            raise ValueError("Moving-average method must be SMA or EMA.")
-        if "Close" not in data or data["Close"].dropna().empty:
-            raise ValueError("Historical data must contain closing prices.")
+    def _validate_data(self, data: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+        if not isinstance(data, pd.DataFrame) or data.empty:
+            raise ValueError("Historical OHLC data is empty.")
+        if not isinstance(data.index, pd.DatetimeIndex):
+            raise ValueError("Historical data must use a DatetimeIndex.")
         if data.index.has_duplicates:
             raise ValueError("Historical data contains duplicate session dates.")
         if not data.index.is_monotonic_increasing:
             raise ValueError("Historical data must be ordered by session date.")
+        if not {"Open", "Close"}.issubset(data.columns):
+            raise ValueError(
+                "Historical data must include Open and Close prices; "
+                "close-only data cannot model next-session-open execution."
+            )
 
-        df = data.copy()
-        df["Close"] = pd.to_numeric(df["Close"], errors="coerce")
-        if df.empty or df["Close"].isna().any():
-            raise ValueError("Closing prices must be present for every supplied session.")
-        if not np.isfinite(df["Close"]).all() or (df["Close"] <= 0).any():
-            raise ValueError("Closing prices must be finite and greater than zero.")
+        frame = data.copy()
+        for field in ("Open", "Close"):
+            frame[field] = pd.to_numeric(frame[field], errors="coerce")
+            values = frame[field].to_numpy(dtype=float)
+            if not np.isfinite(values).all():
+                raise ValueError(f"{field} prices must be present and finite.")
+            if (values <= 0).any():
+                raise ValueError(
+                    f"{field} prices must be greater than zero."
+                )
 
-        has_open_prices = "Open" in df.columns
-        if has_open_prices:
-            df["Open"] = pd.to_numeric(df["Open"], errors="coerce")
-            if df["Open"].isna().any():
-                raise ValueError("Opening prices must be present for every supplied session.")
-            if not np.isfinite(df["Open"]).all() or (df["Open"] <= 0).any():
-                raise ValueError("Opening prices must be finite and greater than zero.")
+        warnings: list[str] = []
+        if "price_adjustment" not in data.attrs:
+            warnings.append(
+                "Price adjustment is unspecified; verify that input OHLC prices "
+                "are split- and dividend-adjusted."
+            )
 
-        if method.upper() == "EMA":
-            df["Fast_MA"] = df["Close"].ewm(
+        missing_sessions: list[str] = []
+        dates = frame.index.normalize()
+        observed = set(dates)
+        for previous, current in zip(dates[:-1], dates[1:]):
+            expected = pd.bdate_range(
+                previous + pd.Timedelta(days=1),
+                current - pd.Timedelta(days=1),
+            )
+            missing_sessions.extend(
+                session.strftime("%Y-%m-%d")
+                for session in expected
+                if session not in observed
+            )
+        if missing_sessions:
+            examples = ", ".join(missing_sessions[:3])
+            warnings.append(
+                f"Potential missing weekday sessions: {examples}. "
+                "Exchange holidays may account for some gaps."
+            )
+
+        close_returns = frame["Close"].pct_change().dropna()
+        extreme = close_returns[close_returns.abs() >= 0.20]
+        if not extreme.empty:
+            examples = ", ".join(
+                f"{pd.Timestamp(index).date()} ({value:+.1%})"
+                for index, value in extreme.iloc[:3].items()
+            )
+            warnings.append(
+                f"Extreme adjusted-price moves need review: {examples}."
+            )
+
+        as_of_value = data.attrs.get("data_as_of") or frame.index[-1]
+        try:
+            as_of = pd.Timestamp(as_of_value)
+            if as_of.tzinfo is not None:
+                as_of = as_of.tz_convert(timezone.utc).tz_localize(None)
+            now_utc = pd.Timestamp.now(tz=timezone.utc).tz_localize(None)
+            age_days = (now_utc.normalize() - as_of.normalize()).days
+        except (TypeError, ValueError):
+            age_days = self.stale_after_days + 1
+        if age_days > self.stale_after_days:
+            warnings.append(
+                f"Latest price data is stale by {age_days} calendar days."
+            )
+        return frame, warnings
+
+    @staticmethod
+    def _select_period(
+        frame: pd.DataFrame,
+        start_date: date | datetime | str | None,
+        end_date: date | datetime | str | None,
+    ) -> pd.DataFrame:
+        selected = frame
+        if start_date is not None:
+            start = pd.Timestamp(start_date)
+            selected = selected.loc[selected.index.date >= start.date()]
+        if end_date is not None:
+            end = pd.Timestamp(end_date)
+            selected = selected.loc[selected.index.date <= end.date()]
+        if selected.empty:
+            raise ValueError("No price data falls within the selected test period.")
+        return selected
+
+    def moving_average_strategy(
+        self,
+        data: pd.DataFrame,
+        fast: int = 20,
+        slow: int = 50,
+        method: str = "SMA",
+        start_date: date | datetime | str | None = None,
+        end_date: date | datetime | str | None = None,
+    ) -> pd.DataFrame:
+        if fast < 1 or slow <= fast:
+            raise ValueError(
+                "Moving-average windows must satisfy 1 <= fast < slow."
+            )
+        method = method.upper()
+        if method not in {"SMA", "EMA"}:
+            raise ValueError("Moving-average method must be SMA or EMA.")
+
+        frame, warnings = self._validate_data(data)
+        if method == "EMA":
+            frame["Fast_MA"] = frame["Close"].ewm(
                 span=fast, adjust=False, min_periods=fast
             ).mean()
-            df["Slow_MA"] = df["Close"].ewm(
+            frame["Slow_MA"] = frame["Close"].ewm(
                 span=slow, adjust=False, min_periods=slow
             ).mean()
         else:
-            df["Fast_MA"] = df["Close"].rolling(fast).mean()
-            df["Slow_MA"] = df["Close"].rolling(slow).mean()
+            frame["Fast_MA"] = frame["Close"].rolling(
+                fast, min_periods=fast
+            ).mean()
+            frame["Slow_MA"] = frame["Close"].rolling(
+                slow, min_periods=slow
+            ).mean()
 
-        df["Signal"] = np.where(
-            df["Fast_MA"] > df["Slow_MA"], 1, 0
+        valid = frame["Fast_MA"].notna() & frame["Slow_MA"].notna()
+        signals = pd.Series(-1, index=frame.index, dtype="int8")
+        signals.loc[valid] = (
+            frame.loc[valid, "Fast_MA"] > frame.loc[valid, "Slow_MA"]
+        ).astype("int8")
+        return self.run_signals(
+            frame,
+            signals,
+            start_date=start_date,
+            end_date=end_date,
+            quality_warnings=warnings,
         )
 
-        df["Position"] = df["Signal"].shift(1).fillna(0)
-
-        df["Market_Return"] = df["Close"].pct_change().fillna(0)
-
-        df["Turnover"] = df["Position"].diff().abs()
-        df["Turnover"] = df["Turnover"].fillna(
-            df["Position"].abs()
+    def run_signals(
+        self,
+        data: pd.DataFrame,
+        signals: pd.Series,
+        *,
+        start_date: date | datetime | str | None = None,
+        end_date: date | datetime | str | None = None,
+        quality_warnings: list[str] | None = None,
+    ) -> pd.DataFrame:
+        frame, warnings = self._validate_data(data)
+        if not signals.index.equals(frame.index):
+            signals = signals.reindex(frame.index)
+        numeric_signals = pd.to_numeric(signals, errors="coerce")
+        invalid = numeric_signals.dropna().isin([-1, 0, 1]).all()
+        if not invalid:
+            raise ValueError("Strategy signals must be -1, 0, 1, or unavailable.")
+        numeric_signals = numeric_signals.fillna(-1).astype("int8")
+        frame["Signal"] = numeric_signals
+        target = (
+            numeric_signals.shift(1)
+            .fillna(-1)
+            .replace(-1, 0)
+            .astype("int8")
         )
+        frame["Target_Position"] = target
+        selected = self._select_period(frame, start_date, end_date).copy()
+        selected_target = target.reindex(selected.index)
+        selected = selected.loc[:, ["Open", "Close"]].copy()
 
-        if has_open_prices:
-            df["Overnight_Return"] = (
-                df["Open"] / df["Close"].shift(1) - 1
-            ).replace([np.inf, -np.inf], np.nan).fillna(0)
-            df["Intraday_Return"] = (
-                df["Close"] / df["Open"] - 1
-            ).replace([np.inf, -np.inf], np.nan).fillna(0)
-            previous_position = df["Position"].shift(1).fillna(0)
-            gross_return = (
-                (1 + previous_position * df["Overnight_Return"])
-                * (1 + df["Position"] * df["Intraday_Return"])
-                - 1
+        cash = self.initial_capital
+        shares = 0.0
+        active_trade: dict[str, Any] | None = None
+        trade_log: list[dict[str, Any]] = []
+        cash_values: list[float] = []
+        shares_values: list[float] = []
+        equity_values: list[float] = []
+        position_values: list[int] = []
+        turnover_values: list[int] = []
+        shares_traded_values: list[float] = []
+        side_values: list[str] = []
+        execution_values: list[float | str] = []
+        commission_values: list[float] = []
+        slippage_values: list[float] = []
+        realized_values: list[float] = []
+        closed_values: list[bool] = []
+        slippage_rate = self.slippage_bps / 10_000
+
+        for timestamp, row in selected.iterrows():
+            target_position = int(selected_target.loc[timestamp])
+            open_price = float(row["Open"])
+            close_price = float(row["Close"])
+            turnover = 0
+            shares_traded = 0.0
+            side = ""
+            execution_price: float | None = None
+            commission = 0.0
+            slippage_cost = 0.0
+            realized_pnl = 0.0
+            trade_closed = False
+
+            if target_position and shares == 0:
+                execution_price = open_price * (1 + slippage_rate)
+                available_cash = cash - self.commission_per_trade
+                quantity = (
+                    max(0.0, available_cash / execution_price)
+                    if self.fractional_shares
+                    else max(0.0, math.floor(available_cash / execution_price))
+                )
+                if quantity > 0:
+                    side = "BUY"
+                    turnover = 1
+                    shares_traded = quantity
+                    commission = self.commission_per_trade
+                    slippage_cost = quantity * (execution_price - open_price)
+                    cash -= quantity * execution_price + commission
+                    shares += quantity
+                    active_trade = {
+                        "entry_date": timestamp,
+                        "shares": quantity,
+                        "entry_price": execution_price,
+                        "entry_open": open_price,
+                        "entry_commission": commission,
+                    }
+                    trade_log.append({
+                        "Date": timestamp.isoformat(),
+                        "Side": side,
+                        "Shares": quantity,
+                        "Open": open_price,
+                        "Execution Price": execution_price,
+                        "Commission": commission,
+                        "Slippage Cost": slippage_cost,
+                        "Realized P/L": 0.0,
+                    })
+            elif not target_position and shares > 0:
+                execution_price = open_price * (1 - slippage_rate)
+                quantity = shares
+                side = "SELL"
+                turnover = 1
+                shares_traded = quantity
+                commission = self.commission_per_trade
+                slippage_cost = quantity * (open_price - execution_price)
+                cash += quantity * execution_price - commission
+                shares = 0.0
+                if active_trade is None:
+                    raise RuntimeError("Open position has no matching entry trade.")
+                realized_pnl = (
+                    quantity * (execution_price - active_trade["entry_price"])
+                    - active_trade["entry_commission"]
+                    - commission
+                )
+                trade_closed = True
+                trade_log.append({
+                    "Date": timestamp.isoformat(),
+                    "Side": side,
+                    "Shares": quantity,
+                    "Open": open_price,
+                    "Execution Price": execution_price,
+                    "Commission": commission,
+                    "Slippage Cost": slippage_cost,
+                    "Realized P/L": realized_pnl,
+                })
+                active_trade = None
+
+            market_value = shares * close_price
+            equity = cash + market_value
+            if not math.isfinite(equity) or equity < 0:
+                raise ValueError("Backtest produced invalid account equity.")
+            cash_values.append(cash)
+            shares_values.append(shares)
+            equity_values.append(equity)
+            position_values.append(int(shares > 0))
+            turnover_values.append(turnover)
+            shares_traded_values.append(shares_traded)
+            side_values.append(side)
+            execution_values.append(
+                execution_price if execution_price is not None else ""
             )
-        else:
-            gross_return = df["Position"] * df["Market_Return"]
+            commission_values.append(commission)
+            slippage_values.append(slippage_cost)
+            realized_values.append(realized_pnl)
+            closed_values.append(trade_closed)
 
-        df["Strategy_Return"] = (
-            gross_return
-            - df["Turnover"] * (self.transaction_cost + self.slippage_cost)
+        selected["Signal"] = numeric_signals.reindex(selected.index)
+        selected["Target_Position"] = selected_target.astype("int8")
+        selected["Cash"] = cash_values
+        selected["Shares"] = shares_values
+        selected["Market_Value"] = (
+            selected["Shares"] * selected["Close"]
+        )
+        selected["Strategy_Equity"] = equity_values
+        selected["Position"] = position_values
+        selected["Turnover"] = turnover_values
+        selected["Shares_Traded"] = shares_traded_values
+        selected["Order_Side"] = side_values
+        selected["Execution_Price"] = execution_values
+        selected["Commission"] = commission_values
+        selected["Slippage_Cost"] = slippage_values
+        selected["Realized_PnL"] = realized_values
+        selected["Trade_Closed"] = closed_values
+        selected["Strategy_Return"] = (
+            selected["Strategy_Equity"].pct_change().fillna(0.0)
+        )
+        selected.iloc[
+            0, selected.columns.get_loc("Strategy_Return")
+        ] = selected["Strategy_Equity"].iloc[0] / self.initial_capital - 1
+        selected["Benchmark_Equity"] = self._buy_and_hold_equity(selected)
+        selected["Market_Return"] = (
+            selected["Benchmark_Equity"].pct_change().fillna(0.0)
+        )
+        selected.iloc[
+            0, selected.columns.get_loc("Market_Return")
+        ] = selected["Benchmark_Equity"].iloc[0] / self.initial_capital - 1
+
+        if quality_warnings is not None:
+            warnings = list(dict.fromkeys([*quality_warnings, *warnings]))
+        selected.attrs.update(data.attrs)
+        selected.attrs["quality_warnings"] = warnings
+        selected.attrs["price_adjustment"] = data.attrs.get(
+            "price_adjustment", "Unspecified input adjustment"
+        )
+        selected.attrs["trade_log"] = trade_log
+        selected.attrs["test_period"] = (
+            selected.index[0].date().isoformat(),
+            selected.index[-1].date().isoformat(),
+        )
+        selected.attrs["commission_per_trade"] = self.commission_per_trade
+        selected.attrs["slippage_bps"] = self.slippage_bps
+        selected.attrs["fractional_shares"] = self.fractional_shares
+        return selected
+
+    def _buy_and_hold_equity(self, frame: pd.DataFrame) -> pd.Series:
+        cash = self.initial_capital
+        shares = 0.0
+        entry_open = float(frame["Open"].iloc[0])
+        execution_price = entry_open * (
+            1 + self.slippage_bps / 10_000
+        )
+        available_cash = cash - self.commission_per_trade
+        quantity = (
+            max(0.0, available_cash / execution_price)
+            if self.fractional_shares
+            else max(0.0, math.floor(available_cash / execution_price))
+        )
+        if quantity > 0:
+            shares = quantity
+            cash -= quantity * execution_price + self.commission_per_trade
+        return pd.Series(
+            cash + shares * frame["Close"].to_numpy(dtype=float),
+            index=frame.index,
+            dtype=float,
         )
 
-        df["Strategy_Equity"] = (
-            self.initial_capital *
-            (1 + df["Strategy_Return"]).cumprod()
-        )
-
-        df["Benchmark_Equity"] = (
-            self.initial_capital *
-            (1 + df["Market_Return"]).cumprod()
-        )
-
-        return df
-
-    def calculate_metrics(self, results):
-
-        if results.empty or "Strategy_Return" not in results:
+    def calculate_metrics(self, results: pd.DataFrame) -> dict[str, Any]:
+        required = {
+            "Strategy_Return",
+            "Strategy_Equity",
+            "Benchmark_Equity",
+            "Position",
+            "Turnover",
+            "Trade_Closed",
+            "Realized_PnL",
+        }
+        if results.empty or not required.issubset(results.columns):
             raise ValueError("Backtest results are empty or incomplete.")
 
-        returns = results["Strategy_Return"]
-        equity = results["Strategy_Equity"]
-        if equity.empty or not np.isfinite(equity).all():
-            raise ValueError("Backtest equity must contain finite values.")
+        equity = results["Strategy_Equity"].astype(float)
+        benchmark_equity = results["Benchmark_Equity"].astype(float)
+        returns = results["Strategy_Return"].astype(float)
+        if (
+            not np.isfinite(equity.to_numpy()).all()
+            or not np.isfinite(benchmark_equity.to_numpy()).all()
+            or not np.isfinite(returns.to_numpy()).all()
+        ):
+            raise ValueError("Backtest returns and equity must be finite.")
 
-        total_return = (
-            equity.iloc[-1] / self.initial_capital - 1
-        ) * 100
-
-        if isinstance(results.index, pd.DatetimeIndex) and len(results) > 1:
-            years = (results.index[-1] - results.index[0]).days / 365.25
+        ending_equity = float(equity.iloc[-1])
+        total_return = (ending_equity / self.initial_capital - 1) * 100
+        if len(results) > 1:
+            elapsed_days = (
+                results.index[-1] - results.index[0]
+            ).total_seconds() / 86_400
+            years = max(elapsed_days / 365.25, 1 / 252)
         else:
-            years = len(results) / 252
+            years = 0.0
+        cagr = (
+            ((ending_equity / self.initial_capital) ** (1 / years) - 1) * 100
+            if years > 0 and ending_equity > 0 else None
+        )
 
-        annualized_return = (
-            (equity.iloc[-1] / self.initial_capital)
-            ** (1 / years) - 1
-        ) * 100 if years > 0 and equity.iloc[-1] > 0 else np.nan
-
-        volatility = returns.std() * np.sqrt(252) * 100
-
+        sample_std = float(returns.std(ddof=1)) if len(returns) > 1 else 0.0
+        volatility = sample_std * math.sqrt(252) * 100
         sharpe = (
-            (returns.mean() / returns.std()) * np.sqrt(252)
-            if returns.std() > 0 else 0
+            float(returns.mean()) / sample_std * math.sqrt(252)
+            if sample_std > 0 else None
         )
-
-        drawdown = equity / equity.cummax() - 1
-        max_drawdown = drawdown.min() * 100
-        drawdown_duration = 0
-        current_drawdown_duration = 0
-        for below_peak in drawdown < 0:
-            current_drawdown_duration = (
-                current_drawdown_duration + 1 if below_peak else 0
-            )
-            drawdown_duration = max(
-                drawdown_duration, current_drawdown_duration
-            )
-
-        winning_days = (
-            (returns > 0).sum() / (returns != 0).sum() * 100
-            if (returns != 0).sum() > 0 else 0
-        )
-        downside_deviation = np.sqrt(np.square(returns.clip(upper=0)).mean())
+        downside = np.minimum(returns.to_numpy(dtype=float), 0.0)
+        downside_deviation = float(np.sqrt(np.mean(np.square(downside))))
         sortino = (
-            returns.mean() / downside_deviation * np.sqrt(252)
-            if downside_deviation > 0 else np.nan
+            float(returns.mean()) / downside_deviation * math.sqrt(252)
+            if downside_deviation > 0 else None
         )
-        calmar = (
-            annualized_return / abs(max_drawdown)
-            if max_drawdown < 0 and np.isfinite(annualized_return) else np.nan
+        drawdown = (
+            equity / equity.cummax().clip(lower=self.initial_capital) - 1
         )
-        gains = returns[returns > 0].sum()
-        losses = -returns[returns < 0].sum()
-        profit_factor = gains / losses if losses > 0 else np.nan
-        benchmark_returns = results["Market_Return"]
-        benchmark_variance = benchmark_returns.var()
+        max_drawdown = float(drawdown.min()) * 100
+        duration = 0
+        longest_duration = 0
+        for below_peak in drawdown < 0:
+            duration = duration + 1 if below_peak else 0
+            longest_duration = max(longest_duration, duration)
+
+        closed = results.loc[results["Trade_Closed"], "Realized_PnL"]
+        trade_count = int(len(closed))
+        win_rate = (
+            float((closed > 0).sum() / trade_count * 100)
+            if trade_count else None
+        )
+        gross_wins = float(closed[closed > 0].sum())
+        gross_losses = float(-closed[closed < 0].sum())
+        profit_factor = (
+            gross_wins / gross_losses if gross_losses > 0 else None
+        )
+        benchmark_return = (
+            float(benchmark_equity.iloc[-1]) / self.initial_capital - 1
+        ) * 100
+        benchmark_returns = results["Market_Return"].astype(float)
+        variance = float(benchmark_returns.var(ddof=1)) if len(results) > 1 else 0.0
         beta = (
-            returns.cov(benchmark_returns) / benchmark_variance
-            if benchmark_variance > 0 else np.nan
+            float(returns.cov(benchmark_returns) / variance)
+            if variance > 0 else None
         )
         alpha = (
-            (returns.mean() - beta * benchmark_returns.mean()) * 252 * 100
-            if np.isfinite(beta) else np.nan
+            float((returns.mean() - beta * benchmark_returns.mean()) * 252 * 100)
+            if beta is not None else None
         )
-
-        benchmark_return = (
-            results["Benchmark_Equity"].iloc[-1]
-            / self.initial_capital - 1
-        ) * 100
-
-        trades = int(results["Turnover"].sum())
-
-        return {
-            "Total Return (%)": round(total_return, 2),
-            "Annualized Return (%)": round(annualized_return, 2),
-            "Benchmark Return (%)": round(benchmark_return, 2),
-            "Sharpe Ratio": round(sharpe, 2),
-            "Sortino Ratio": round(sortino, 2) if np.isfinite(sortino) else np.nan,
-            "Calmar Ratio": round(calmar, 2) if np.isfinite(calmar) else np.nan,
-            "Annualized Volatility (%)": round(volatility, 2),
-            "Maximum Drawdown (%)": round(max_drawdown, 2),
-            "Maximum Drawdown Duration (sessions)": drawdown_duration,
-            "Winning Days (%)": round(winning_days, 2),
-            "Profit Factor": round(profit_factor, 2) if np.isfinite(profit_factor) else np.nan,
-            "Exposure (%)": round(results["Position"].mean() * 100, 2),
-            "Turnover": round(float(results["Turnover"].sum()), 2),
-            "Alpha (%)": round(alpha, 2) if np.isfinite(alpha) else np.nan,
-            "Beta": round(beta, 2) if np.isfinite(beta) else np.nan,
-            "Position Changes": trades,
-            "Ending Capital ($)": round(equity.iloc[-1], 2)
+        calmar = (
+            cagr / abs(max_drawdown)
+            if cagr is not None and max_drawdown < 0 else None
+        )
+        metrics: dict[str, Any] = {
+            "Total Return (%)": total_return,
+            "CAGR (%)": cagr,
+            "Annualized Return (%)": cagr,
+            "Benchmark Return (%)": benchmark_return,
+            "Sharpe Ratio": sharpe,
+            "Sortino Ratio": sortino,
+            "Calmar Ratio": calmar,
+            "Annualized Volatility (%)": volatility,
+            "Maximum Drawdown (%)": max_drawdown,
+            "Maximum Drawdown Duration (sessions)": longest_duration,
+            "Win Rate (%)": win_rate,
+            "Profit Factor": profit_factor,
+            "Exposure (%)": float(results["Position"].mean() * 100),
+            "Number of Trades": trade_count,
+            "Position Changes": int(results["Turnover"].sum()),
+            "Alpha (%)": alpha,
+            "Beta": beta,
+            "Ending Capital ($)": ending_equity,
         }
+        for key, value in metrics.items():
+            if value is not None and not math.isfinite(float(value)):
+                raise ValueError(f"Backtest metric {key} is not finite.")
+        return metrics
 
 
-backtester = VeyroBacktester(
-    initial_capital=10000,
-    transaction_cost=0.001
-)
-
+backtester = VeyroBacktester()

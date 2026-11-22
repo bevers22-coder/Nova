@@ -67,13 +67,16 @@ remain unverified.
   with every result.
 - **Do not touch:** order execution, paid feeds, or unrelated portfolio UX.
 
-**Result:** SMA/EMA calculations use next-open execution when opening prices are
-available, input-price validation is stricter, commission and slippage are
-separate, core risk metrics are added, and parameter/metric run records persist
-in SQLite. The backtest page shows provider/date/version details, saved run
-history, caveats, and CSV export. Focused tests, compilation, and the full test
-suite passed. The full requested strategy catalog, OOS/walk-forward, optimizer,
-Monte Carlo, multi-asset engine, and durable source-data snapshots remain.
+**Result:** SMA/EMA and Strategy Lab signals require adjusted OHLC and execute
+at the next session open. The account ledger tracks cash, whole/fractional
+shares, fixed per-order commissions, and basis-point slippage; data gaps,
+extreme moves, stale prices, and unknown adjustment metadata are surfaced.
+Results include the requested return/risk/trade metrics, a same-period
+cost-adjusted buy-and-hold benchmark, formulas, run parameters, data provenance,
+caveats, and CSV export. Focused accounting/no-look-ahead/cross-check tests,
+compilation, AppTest, and the full test suite passed. The full requested
+strategy catalog, OOS/walk-forward, optimizer, Monte Carlo, multi-asset engine,
+and durable source-data snapshots remain.
 
 ## A4 — Research modules
 
