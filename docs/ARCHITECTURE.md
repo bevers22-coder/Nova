@@ -5,9 +5,9 @@
 - `app.py` is the Streamlit entry point and owns page routing, presentation,
   and cached fetch helpers. `ui/theme.py` defines the shared CSS and Plotly
   template; `ui/components.py` provides reusable button-tile selection.
-- `modules/storage.py` owns private local SQLite persistence for holdings,
-  settings, and backtest runs. `db/storage.py` persists Galaxy Radar items in
-  `data/nova.db`.
+- `modules/storage.py` owns private local SQLite persistence for legacy
+  opening holdings, settings, and backtest runs. `db/storage.py` persists
+  Galaxy Radar items, portfolio transactions, and dividends in `data/nova.db`.
 - `modules/market_engine.py` is the shared boundary for market downloads,
   company fundamentals, and symbol search.
 - `data/news.py` aggregates and caches RSS headlines configured in
@@ -76,8 +76,12 @@ errors in metadata and the application logger.
 - Free market feeds may be delayed, incomplete, rate-limited, or unavailable.
 - Stooq fallback data is end-of-day and not dividend-adjusted.
 - Yahoo Finance access is unofficial and may change or fail.
-- Historical portfolio analytics apply current holdings to available history;
-  they do not represent actual account performance.
+- Transaction-based portfolio analytics rebuild positions from dated lots,
+  use provider-reported split actions, start TWR with legacy opening shares
+  at the first dated transaction, and withhold XIRR when those positions lack
+  acquisition dates. Missing or
+  stale quotes are excluded from current totals. Free data may be incomplete
+  and does not represent brokerage records.
 - Free historical backtests are not point-in-time research and remain subject
   to provider errors and survivorship bias.
 - NOVA does not connect to a brokerage or place orders.

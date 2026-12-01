@@ -35,16 +35,20 @@ shown as unavailable when no supported source can provide the requested data.
 The private portfolio is preloaded with NVDA (1), ORCL (5), PLTR (1), MRVL (2),
 FTNT (1), ABBV (1), MP (1), and PG (12). No purchase prices or cost basis are
 assumed. Holdings, saved screener configurations, and settings persist in the
-private local SQLite database. Galaxy Radar items persist separately in
-`data/nova.db` until explicitly removed. Without `NOVA_ACCESS_PASSWORD`,
+private local SQLite database. Portfolio BUY/SELL transactions and dividends
+persist in `data/nova.db`; average-cost or FIFO lots, partial sells, and
+provider-reported splits are reflected in the ledger. Legacy opening positions
+without dates remain visible; TWR starts with them at the first dated
+transaction, while XIRR is withheld rather than assigning invented purchase
+dates. Missing or stale quotes are excluded from totals and shown as unavailable. Galaxy Radar items persist
+separately in `data/nova.db` until explicitly removed. Without `NOVA_ACCESS_PASSWORD`,
 the app runs in public mode and shows a warning: anyone who can reach the app
 may view this data. Configure a password to restrict access before deploying
 privately. Today's P&L uses the latest
 available intraday quote when available and shows both dollar and percentage
-changes; provider quotes may be delayed. Historical estimates use
-dividend-adjusted prices and apply current share counts to past prices, so they
-are not actual account performance. Unavailable holdings are identified rather
-than silently included in totals.
+changes; provider quotes may be delayed. Transaction-based historical
+performance reconstructs dated positions and dividends. Free data may be
+delayed or incomplete, and results are estimates rather than brokerage records.
 
 Browser speech recognition depends on browser support and microphone
 permission.

@@ -7,6 +7,13 @@ from modules.portfolio import calculate_portfolio_analytics
 
 class PortfolioAnalyticsTests(unittest.TestCase):
 
+    def test_empty_holdings_return_an_empty_typed_shape(self):
+        analytics = calculate_portfolio_analytics({}, {})
+
+        self.assertEqual(analytics.total_value, 0)
+        self.assertIn("Status", analytics.holdings.columns)
+        self.assertTrue(analytics.holdings.empty)
+
     def test_uses_raw_prices_for_value_and_adjusted_prices_for_returns(self):
         index = pd.to_datetime([
             "2024-01-05",
@@ -34,6 +41,7 @@ class PortfolioAnalyticsTests(unittest.TestCase):
         analytics = calculate_portfolio_analytics(
             {"AAA": 2, "BBB": 1},
             histories,
+            now=pd.Timestamp("2025-01-06", tz="UTC"),
         )
 
         self.assertEqual(analytics.total_value, 152)
@@ -62,6 +70,7 @@ class PortfolioAnalyticsTests(unittest.TestCase):
         analytics = calculate_portfolio_analytics(
             {"AAA": 1, "BBB": 2},
             histories,
+            now=pd.Timestamp("2025-01-07", tz="UTC"),
         )
 
         self.assertEqual(analytics.as_of, pd.Timestamp("2025-01-07"))
@@ -96,6 +105,7 @@ class PortfolioAnalyticsTests(unittest.TestCase):
             {"AAA": 2, "BBB": 1},
             daily_history,
             intraday_history,
+            now=pd.Timestamp("2026-11-13 12:00", tz="America/New_York"),
         )
 
         self.assertEqual(analytics.total_value, 255)
@@ -116,7 +126,11 @@ class PortfolioAnalyticsTests(unittest.TestCase):
             "AAA": pd.DataFrame({"Close": [10, 12]}, index=index),
         }
 
-        analytics = calculate_portfolio_analytics({"AAA": 2}, histories)
+        analytics = calculate_portfolio_analytics(
+            {"AAA": 2},
+            histories,
+            now=pd.Timestamp("2025-01-06", tz="UTC"),
+        )
 
         self.assertEqual(analytics.total_value, 24)
         self.assertIsNone(analytics.one_year_return_pct)

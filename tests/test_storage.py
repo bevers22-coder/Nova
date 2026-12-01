@@ -2,9 +2,17 @@ import os
 import stat
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from db.storage import (
+    add_dividend,
+    add_transaction,
+    get_dividends,
+    get_transactions,
+    initialize_radar_storage,
+)
 from modules.storage import (
     add_to_watchlist,
     get_holdings,
@@ -24,10 +32,18 @@ class StorageTests(unittest.TestCase):
         self.path = Path(self.temp_dir.name) / "nova.sqlite3"
         self.environment = patch.dict(os.environ, {"NOVA_DATA_PATH": str(self.path)})
         self.environment.start()
+        self.radar_database = Path(self.temp_dir.name) / "radar.sqlite3"
+        self.radar_environment = patch(
+            "db.storage._database_path",
+            return_value=self.radar_database,
+        )
+        self.radar_environment.start()
         initialize_storage()
+        initialize_radar_storage()
 
     def tearDown(self):
         self.environment.stop()
+        self.radar_environment.stop()
         self.temp_dir.cleanup()
 
     def test_initial_positions_persist_and_cost_basis_stays_unknown(self):
@@ -57,6 +73,55 @@ class StorageTests(unittest.TestCase):
         remove_from_watchlist("MSFT")
         add_to_watchlist("NVDA")
         self.assertEqual(get_watchlist(), ["NVDA"])
+
+    def test_transactions_and_dividends_persist(self):
+        transaction_id = add_transaction(
+            "msft", "buy", 2, 300, 1, "2025-01-02"
+        )
+        dividend_id = add_dividend("MSFT", 0.75, "2025-03-15")
+
+        self.assertGreater(transaction_id, 0)
+        self.assertGreater(dividend_id, 0)
+        self.assertEqual(
+            get_transactions()[0],
+            {
+                "id": transaction_id,
+                "ticker": "MSFT",
+                "type": "BUY",
+                "shares": 2.0,
+                "price": 300.0,
+                "fees": 1.0,
+                "date": "2025-01-02",
+            },
+        )
+        self.assertEqual(get_dividends()[0]["amount_per_share"], 0.75)
+        initialize_radar_storage()
+        self.assertEqual(len(get_transactions()), 1)
+        self.assertEqual(len(get_dividends()), 1)
+
+    def test_datetime_transaction_input_is_normalized_to_a_date(self):
+        transaction_id = add_transaction(
+            "MSFT",
+            "BUY",
+            1,
+            300,
+            0,
+            datetime(2025, 1, 2, 15, 30, tzinfo=timezone.utc),
+        )
+
+        self.assertGreater(transaction_id, 0)
+        self.assertEqual(get_transactions()[0]["date"], "2025-01-02")
+
+    def test_transaction_input_rejects_bad_values_and_future_dates(self):
+        for values in (
+            ("MSFT", "HOLD", 1, 10, 0, "2025-01-02"),
+            ("MSFT", "BUY", 0, 10, 0, "2025-01-02"),
+            ("MSFT", "BUY", 1, 0, 0, "2025-01-02"),
+            ("MSFT", "BUY", 1, 10, -1, "2025-01-02"),
+            ("MSFT", "BUY", 1, 10, 0, "2999-01-01"),
+        ):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                add_transaction(*values)
 
     def test_existing_parent_permissions_are_not_changed(self):
         shared_directory = Path(self.temp_dir.name) / "shared"
