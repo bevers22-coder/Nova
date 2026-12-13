@@ -7,6 +7,8 @@ from urllib.request import urlopen
 
 import streamlit as st
 
+from modules.refresh_intervals import WEATHER_REFRESH_INTERVAL_SECONDS
+
 
 def _get_json(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
     with urlopen(
@@ -19,7 +21,7 @@ def _get_json(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=WEATHER_REFRESH_INTERVAL_SECONDS, show_spinner=False)
 def get_weather_for_location(location: str) -> dict[str, Any]:
     cleaned_location = location.strip()
     if not cleaned_location:

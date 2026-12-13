@@ -8,10 +8,16 @@ from unittest.mock import patch
 
 from db.storage import (
     add_dividend,
+    add_radar_item,
     add_transaction,
     get_dividends,
+    get_radar_tickers,
     get_transactions,
     initialize_radar_storage,
+)
+from modules.database_backup import (
+    create_database_backup,
+    restore_database_backup,
 )
 from modules.storage import (
     add_to_watchlist,
@@ -46,16 +52,19 @@ class StorageTests(unittest.TestCase):
         self.radar_environment.stop()
         self.temp_dir.cleanup()
 
-    def test_initial_positions_persist_and_cost_basis_stays_unknown(self):
+    def test_new_storage_starts_with_an_empty_portfolio(self):
         holdings = get_holdings()
-        self.assertEqual(
-            {ticker: entry["shares"] for ticker, entry in holdings.items()},
-            {"NVDA": 1, "ORCL": 5, "PLTR": 1, "MRVL": 2,
-             "FTNT": 1, "ABBV": 1, "MP": 1, "PG": 12},
-        )
-        self.assertTrue(all(entry["cost_basis"] is None for entry in holdings.values()))
+        self.assertEqual(holdings, {})
         initialize_storage()
         self.assertEqual(get_holdings(), holdings)
+
+    def test_optional_seed_only_populates_an_empty_database_once(self):
+        initialize_storage({"AAPL": 2})
+        self.assertEqual(get_holdings(), {"AAPL": {"shares": 2.0, "cost_basis": None}})
+
+        save_holding("AAPL", 3)
+        initialize_storage({"AAPL": 2, "MSFT": 1})
+        self.assertEqual(get_holdings(), {"AAPL": {"shares": 3.0, "cost_basis": None}})
 
     def test_holdings_can_be_added_updated_and_removed(self):
         save_holding("aapl", 2, 175.5)
@@ -158,6 +167,40 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(saved["engine_version"], "2")
         with self.assertRaises(ValueError):
             get_backtest_runs(limit=0)
+
+    def test_database_backup_restores_both_database_files(self):
+        add_to_watchlist("MSFT")
+        add_radar_item("AAPL")
+        add_transaction("MSFT", "BUY", 2, 300, 1, "2025-01-02")
+        backup = create_database_backup({
+            "nova.sqlite3": self.path,
+            "nova.db": self.radar_database,
+        })
+
+        remove_from_watchlist("MSFT")
+        save_holding("AAPL", 4)
+        add_radar_item("NVDA")
+        add_transaction("NVDA", "BUY", 1, 100, 0, "2025-02-02")
+        restore_database_backup(
+            backup,
+            {"nova.sqlite3": self.path, "nova.db": self.radar_database},
+        )
+
+        self.assertEqual(get_watchlist(), ["MSFT"])
+        self.assertEqual(get_holdings(), {})
+        self.assertEqual(get_radar_tickers(), ["AAPL"])
+        self.assertEqual([row["ticker"] for row in get_transactions()], ["MSFT"])
+
+    def test_invalid_database_backup_does_not_change_storage(self):
+        save_holding("AAPL", 2)
+
+        with self.assertRaises(ValueError):
+            restore_database_backup(
+                b"not a zip",
+                {"nova.sqlite3": self.path, "nova.db": self.radar_database},
+            )
+
+        self.assertEqual(get_holdings()["AAPL"]["shares"], 2)
 
 
 if __name__ == "__main__":

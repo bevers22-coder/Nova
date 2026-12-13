@@ -32,6 +32,40 @@ class MarketDataUnavailable(RuntimeError):
     """Raised when every suitable market data provider fails."""
 
 
+def split_multi_symbol_data(
+    data: pd.DataFrame, tickers: Sequence[str]
+) -> dict[str, pd.DataFrame]:
+    symbols = tuple(dict.fromkeys(tickers))
+    if not isinstance(data.columns, pd.MultiIndex):
+        if len(symbols) == 1:
+            frame = data.copy()
+            frame.attrs.update(data.attrs)
+            return {symbols[0]: frame}
+        return {symbol: pd.DataFrame() for symbol in symbols}
+
+    field_level = next(
+        (
+            level
+            for level in range(data.columns.nlevels)
+            if "Close" in data.columns.get_level_values(level)
+        ),
+        None,
+    )
+    if field_level is None or data.columns.nlevels != 2:
+        return {symbol: pd.DataFrame() for symbol in symbols}
+    symbol_level = 1 - field_level
+    available_symbols = set(data.columns.get_level_values(symbol_level))
+    result = {}
+    for symbol in symbols:
+        if symbol not in available_symbols:
+            result[symbol] = pd.DataFrame()
+            continue
+        frame = data.xs(symbol, axis=1, level=symbol_level).copy()
+        frame.attrs.update(data.attrs)
+        result[symbol] = frame
+    return result
+
+
 class MarketDataProvider(Protocol):
     name: str
 

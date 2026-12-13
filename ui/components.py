@@ -1,12 +1,17 @@
 from html import escape
 import json
 import math
+from contextlib import contextmanager
 from collections.abc import Sequence
+from itertools import count
 
 import streamlit as st
 
+from modules.market_schedule import get_us_market_schedule
+
 
 TileOption = str | tuple[str, str]
+_CARD_IDS = count()
 
 
 def tile_selector(
@@ -37,13 +42,66 @@ def tile_selector(
             label,
             key=f"{key}_tile_{index}",
             type="primary" if st.session_state[key] == value else "secondary",
-            use_container_width=True,
+            width="stretch",
         ):
             st.session_state[key] = value
             if not fragment:
                 st.rerun()
 
     return st.session_state[key]
+
+
+def section_header(title: str, eyebrow: str | None = None) -> None:
+    kicker = (
+        f'<div class="nova-section-kicker">{escape(eyebrow)}</div>'
+        if eyebrow else ""
+    )
+    st.markdown(
+        f'<div class="nova-section-header">{kicker}'
+        f'<h3>{escape(title)}</h3></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def chip(label: str, *, kind: str = "historical", pulse: bool = False) -> None:
+    if kind not in {"live", "delayed", "historical"}:
+        raise ValueError("Chip kind must be live, delayed, or historical.")
+    dot = '<span class="nova-chip-dot"></span>' if pulse else ""
+    st.markdown(
+        f'<span class="nova-chip nova-chip-{kind}">{dot}{escape(label)}</span>',
+        unsafe_allow_html=True,
+    )
+
+
+@contextmanager
+def card(title: str | None = None):
+    with st.container(key=f"nova-card-{next(_CARD_IDS)}", border=True):
+        if title:
+            section_header(title)
+        yield
+
+
+def render_topbar() -> None:
+    schedule = get_us_market_schedule()
+    market_open = schedule.status == "OPEN"
+    quote_snapshot = st.session_state.get("_watchlist_quote_snapshot", {})
+    has_quotes = bool(quote_snapshot.get("quotes"))
+    freshness_label = "DELAYED" if has_quotes else "HISTORICAL"
+    freshness_kind = "delayed" if has_quotes else "historical"
+    market_label = "MARKET OPEN" if market_open else "MARKET CLOSED"
+    market_kind = "live" if market_open else "historical"
+    st.markdown(
+        '<header class="nova-topbar">'
+        '<div class="nova-topbar-brand"><span>✦</span> NOVA</div>'
+        '<div class="nova-topbar-chips">'
+        f'<span class="nova-chip nova-chip-{market_kind}">'
+        f'<span class="nova-chip-dot"></span><span title="Weekday-hours estimate; '
+        f'holidays and special sessions may differ.">{market_label}</span></span>'
+        f'<span class="nova-chip nova-chip-{freshness_kind}">'
+        f'<span class="nova-chip-dot"></span>DATA {freshness_label}</span>'
+        '</div></header>',
+        unsafe_allow_html=True,
+    )
 
 
 def count_up_metric(

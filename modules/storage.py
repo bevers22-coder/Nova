@@ -9,17 +9,6 @@ from pathlib import Path
 from typing import Any
 
 
-INITIAL_HOLDINGS = {
-    "NVDA": 1,
-    "ORCL": 5,
-    "PLTR": 1,
-    "MRVL": 2,
-    "FTNT": 1,
-    "ABBV": 1,
-    "MP": 1,
-    "PG": 12,
-}
-
 _TICKER_PATTERN = re.compile(r"^[A-Z0-9.^=-]{1,16}$")
 
 
@@ -48,7 +37,7 @@ def _database():
         connection.close()
 
 
-def initialize_storage() -> None:
+def initialize_storage(seed_holdings: dict[str, float] | None = None) -> None:
     with _database() as connection:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS holdings (
@@ -89,16 +78,29 @@ def initialize_storage() -> None:
                 engine_version TEXT NOT NULL
             )"""
         )
-        seeded = connection.execute(
-            "SELECT value FROM app_metadata WHERE key = 'initial_holdings_seeded'"
+        seed_initialized = connection.execute(
+            "SELECT 1 FROM app_metadata WHERE key = 'seed_holdings_initialized'"
         ).fetchone()
-        if not seeded:
-            connection.executemany(
-                "INSERT OR IGNORE INTO holdings (ticker, shares) VALUES (?, ?)",
-                INITIAL_HOLDINGS.items(),
-            )
+        if seed_holdings is not None and not seed_initialized:
+            existing_holdings = connection.execute(
+                "SELECT 1 FROM holdings LIMIT 1"
+            ).fetchone()
+            if not existing_holdings:
+                seeded_holdings = []
+                for ticker, shares in seed_holdings.items():
+                    symbol = normalize_ticker(ticker)
+                    quantity = float(shares)
+                    if not math.isfinite(quantity) or quantity <= 0:
+                        raise ValueError(
+                            f"Seed shares for {symbol} must be finite and greater than zero."
+                        )
+                    seeded_holdings.append((symbol, quantity))
+                connection.executemany(
+                    "INSERT INTO holdings (ticker, shares) VALUES (?, ?)",
+                    seeded_holdings,
+                )
             connection.execute(
-                "INSERT INTO app_metadata (key, value) VALUES ('initial_holdings_seeded', '1')"
+                "INSERT INTO app_metadata (key, value) VALUES ('seed_holdings_initialized', '1')"
             )
 
 

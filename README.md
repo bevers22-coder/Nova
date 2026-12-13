@@ -2,11 +2,9 @@
 
 Nova is a Streamlit market-research dashboard with an animated sci-fi HUD.
 
-The command center includes Naperville, Illinois weather, categorized Markets,
-Stocks, Economy, Crypto, Tech, and Sports headlines, and click-to-start browser
-voice controls. Its control deck replaces the sidebar, and voice commands can
-navigate pages or enter a ticker. Weather, headlines, index snapshots, and
-watchlist quotes refresh in Streamlit fragments; external requests run in a
+The command center includes Naperville, Illinois weather and categorized
+Markets, Stocks, Economy, Crypto, Tech, and Sports headlines. Weather,
+headlines, index snapshots, and watchlist quotes refresh in Streamlit fragments; external requests run in a
 bounded background pool and retain source, timestamp, and timing labels. The
 weather city can be changed in System Settings and is saved locally. Open-Meteo's
 free API is limited to non-commercial use under its CC BY 4.0 terms; weather
@@ -32,32 +30,32 @@ requests. Provider timing varies; prices and analysis are historical unless a
 panel explicitly reports otherwise. Failed provider requests are retried and
 shown as unavailable when no supported source can provide the requested data.
 
-The private portfolio is preloaded with NVDA (1), ORCL (5), PLTR (1), MRVL (2),
-FTNT (1), ABBV (1), MP (1), and PG (12). No purchase prices or cost basis are
-assumed. Holdings, saved screener configurations, and settings persist in the
-private local SQLite database. Portfolio BUY/SELL transactions and dividends
+The portfolio starts empty. No personal holdings, purchase prices, or cost basis
+are preloaded. To seed a new empty database, optionally set the `NOVA_SEED_HOLDINGS`
+Streamlit secret to a JSON object mapping ticker symbols to share quantities.
+Holdings, saved screener configurations, and settings
+persist in the private local SQLite database. Portfolio BUY/SELL transactions and dividends
 persist in `data/nova.db`; average-cost or FIFO lots, partial sells, and
 provider-reported splits are reflected in the ledger. Legacy opening positions
 without dates remain visible; TWR starts with them at the first dated
 transaction, while XIRR is withheld rather than assigning invented purchase
 dates. Missing or stale quotes are excluded from totals and shown as unavailable. Galaxy Radar items persist
 separately in `data/nova.db` until explicitly removed. Without `NOVA_ACCESS_PASSWORD`,
-the app runs in public mode and shows a warning: anyone who can reach the app
+the app runs in public mode and prominently warns that anyone who can reach it
 may view this data. Configure a password to restrict access before deploying
-privately. Today's P&L uses the latest
+privately. System Settings can download or restore a ZIP backup containing both
+SQLite databases. Today's P&L uses the latest
 available intraday quote when available and shows both dollar and percentage
 changes; provider quotes may be delayed. Transaction-based historical
 performance reconstructs dated positions and dividends. Free data may be
 delayed or incomplete, and results are estimates rather than brokerage records.
 
-Browser speech recognition depends on browser support and microphone
-permission.
-
 Market and news data require an internet connection. The dashboard is for
 research only and does not execute trades.
 
-The blue-and-violet HUD, starfield, and chart template are drawn with CSS; no
-external background image is required.
+The navy, blue, violet, and cyan interface and chart template use local CSS.
+Inter, IBM Plex Mono, and Rajdhani are bundled locally under their OFL licenses;
+no Google Fonts request or external background image is required.
 
 ## Run locally
 
@@ -85,7 +83,8 @@ environment (or Streamlit secrets). Without it, Nova opens in public mode.
 Connect this GitHub repository in Streamlit Community Cloud and set the
 deployment entry point to `app.py`. Add `NOVA_ACCESS_PASSWORD` under **App
 settings → Secrets** to require a password; otherwise, the app is publicly
-accessible and displays a data-visibility warning. Streamlit installs the
-packages listed in `requirements.txt` during deployment. The voice component
-is included in `voice_component/` and microphone access requires a supported
-browser and permission from the user.
+accessible and displays a prominent data-visibility warning. Optionally add
+`NOVA_SEED_HOLDINGS` as a JSON ticker-to-shares object to seed an empty
+portfolio. Use **System Settings → Database Backup** to preserve the app's
+local state across restarts. Streamlit installs the packages listed in
+`requirements.txt` during deployment.

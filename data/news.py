@@ -10,6 +10,7 @@ import requests
 import streamlit as st
 
 from config.news_sources import NEWS_SOURCES
+from modules.refresh_intervals import NEWS_REFRESH_INTERVAL_SECONDS
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -92,7 +93,7 @@ def _fetch_feed(
         return []
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=NEWS_REFRESH_INTERVAL_SECONDS, show_spinner=False)
 def _fetch_news_cached(
     category: str,
     limit: int,

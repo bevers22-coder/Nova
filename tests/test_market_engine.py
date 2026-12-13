@@ -6,6 +6,7 @@ from modules.market_engine import (
     MarketDataEngine,
     MarketDataUnavailable,
     StooqDailyProvider,
+    split_multi_symbol_data,
 )
 
 
@@ -106,6 +107,40 @@ class MarketDataEngineTests(unittest.TestCase):
             MarketDataEngine(retry_attempts=0)
         with self.assertRaises(ValueError):
             MarketDataEngine(backoff_seconds=-0.1)
+
+    def test_multi_symbol_download_is_split_by_ticker_in_either_column_order(self):
+        index = pd.to_datetime(["2025-01-02"])
+        for columns in (
+            pd.MultiIndex.from_product(
+                [["Close", "Volume"], ["AAPL", "MSFT"]]
+            ),
+            pd.MultiIndex.from_product(
+                [["AAPL", "MSFT"], ["Close", "Volume"]]
+            ),
+        ):
+            if columns[0][0] in {"AAPL", "MSFT"}:
+                values = [
+                    {"AAPL": 10, "MSFT": 20}[ticker]
+                    if field == "Close"
+                    else {"AAPL": 100, "MSFT": 200}[ticker]
+                    for ticker, field in columns
+                ]
+            else:
+                values = [
+                    {"AAPL": 10, "MSFT": 20}[ticker]
+                    if field == "Close"
+                    else {"AAPL": 100, "MSFT": 200}[ticker]
+                    for field, ticker in columns
+                ]
+            data = pd.DataFrame([values], index=index, columns=columns)
+            data.attrs["source"] = "Yahoo Finance"
+
+            split = split_multi_symbol_data(data, ["AAPL", "MSFT", "MISSING"])
+
+            self.assertEqual(split["AAPL"].iloc[0].tolist(), [10, 100])
+            self.assertEqual(split["MSFT"].iloc[0].tolist(), [20, 200])
+            self.assertTrue(split["MISSING"].empty)
+            self.assertEqual(split["AAPL"].attrs["source"], "Yahoo Finance")
 
 
 if __name__ == "__main__":
